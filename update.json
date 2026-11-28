@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "app": "NinMagic Shop",
-  "version": "0.1.21",
-  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/1115cdbd297b3cf026fd4942095a356824488664/releases/0.1.21/NinMagic-Shop.nro",
-  "bytes": 4818498,
-  "sha256": "0c1a2dd25983325a86574dfbba45882386f77b4b61d8f69c3b415d301dc7079b",
-  "notes": "La búsqueda encuentra Jujutsu Kaisen Cursed Clash por su nombre en inglés y conserva los archivos de la edición que ofrece tu tienda."
+  "version": "0.1.22",
+  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/1936b86eccd6259431d777f2e9fe0e33c5271917/releases/0.1.22/NinMagic-Shop.nro",
+  "bytes": 4826690,
+  "sha256": "79ca88085db80f1ccf2dddde4733105007119736c96cfb172881e603aa6a426c",
+  "notes": "Foil Mágica muestra los primeros juegos mientras termina de cargar el catálogo y las consolas retro en segundo plano."
 }
