@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "utils/ownfoil_browse.hpp"
 #include "utils/ownfoil_catalog.hpp"
+#include "utils/ownfoil_profile.hpp"
 #include "utils/ownfoil_query.hpp"
 #include <algorithm>
 #include <cassert>
@@ -12,8 +13,9 @@
 
 namespace sphaira::ownfoil::api {
 using s64 = std::int64_t;
+using sphaira::ownfoil::Backend;
+using sphaira::ownfoil::Config;
 
-struct Config { std::string user, pass, artwork_search_url; };
 struct ShopApp {
     std::string app_id, platform, name;
     bool platform_learned{};
@@ -24,8 +26,15 @@ std::vector<Category> requests;
 std::vector<index::File> directory_metadata;
 std::vector<index::Artwork> public_catalog;
 size_t directory_requests{};
+size_t preview_requests{};
 bool incomplete_response{};
 bool stale_card_platform{};
+
+// The transport helper is outside this host fixture. This mock distinguishes
+// the exact allowed origin from the other endpoints passed by the caller.
+bool IsSameOrigin(const std::string& base, const std::string& target) {
+    return base == target;
+}
 
 bool FetchNativePage(const std::string& server, const Config&, std::stop_token, const CatalogQuery& query,
     std::vector<ShopApp>& rows, s64& total, std::string&, bool identities_only = false) {
@@ -45,7 +54,11 @@ bool FetchNativePage(const std::string& server, const Config&, std::stop_token, 
     }
     // Ownfoil's server-side search uses SQLite LIKE, which does not fold accents.
     // The Switch should request the complete identity list without a search term.
-    assert(query.category == Category::All && query.search.empty() && identities_only);
+    assert(query.category == Category::All && query.search.empty());
+    if (!identities_only) {
+        assert(server == "https://foil.magica.synology.me/" && query.page == 1 && query.page_size <= 100);
+        ++preview_requests;
+    }
     total = static_cast<s64>(catalog.size());
     if (incomplete_response) return true;
     const auto first = (query.page - 1) * query.page_size;
@@ -88,7 +101,8 @@ int main() {
     query.category = Category::All;
     query.platform = "NES";
     query.page_size = 10;
-    Config config{"user", "", "https://ninmagic.com/juegos"};
+    Config config;
+    config.user = "user";
     std::vector<ShopApp> rows;
     std::string error;
     s64 total{};
@@ -318,4 +332,34 @@ int main() {
     query.platform = "Nintendo 3DS / 2DS";
     assert(fetch() && total == 1 && rows.size() == 1 && rows.front().app_id == catalog[2].app_id);
     assert(rows.front().name == "Alternate handheld title");
+
+    constexpr auto foil = "https://foil.magica.synology.me/";
+    CatalogQuery first_page;
+    first_page.platform = "Nintendo Switch";
+    first_page.page_size = 20;
+    Config foil_config;
+    foil_config.user = "foil-preview";
+    g_native_library = {};
+    assert(!SupportsInitialCatalogPreview("https://tienda.magica.synology.me/", foil_config, first_page));
+    assert(!SupportsInitialCatalogPreview("http://foil.magica.synology.me/", foil_config, first_page));
+    assert(!SupportsInitialCatalogPreview("https://foil.magica.synology.me.other.invalid/", foil_config, first_page));
+    foil_config.backend = Backend::LegacyHtml;
+    assert(!SupportsInitialCatalogPreview(foil, foil_config, first_page));
+    foil_config.backend = Backend::Native;
+    catalog = {{"0100000000001000", "Nintendo Switch", "Real title"},
+        {"0100000000002000", "Nintendo Switch", "Unrecognized"},
+        {"0100C34019218000", "Nintendo Switch", "Arcade Archives BARADUKE", true},
+        {"0557200000010000", "Nintendo Switch", "1942"}};
+    requests.clear();
+    assert(SupportsInitialCatalogPreview(foil, foil_config, first_page));
+    assert(FetchInitialCatalogPreview(foil, foil_config, {}, first_page, rows));
+    assert(preview_requests == 1 && requests == std::vector{Category::All});
+    assert(rows.size() == 1 && rows.front().app_id == catalog[0].app_id && !g_native_library.groups);
+    assert(!FetchInitialCatalogPreview(foil, foil_config, stopped.get_token(), first_page, rows));
+    assert(rows.empty() && preview_requests == 1);
+
+    assert(FetchScopedNativePage(foil, foil_config, {}, first_page, rows, total, error));
+    assert(!SupportsInitialCatalogPreview(foil, foil_config, first_page));
+    foil_config.user = "another-foil-account";
+    assert(SupportsInitialCatalogPreview(foil, foil_config, first_page));
 }

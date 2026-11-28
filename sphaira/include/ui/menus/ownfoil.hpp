@@ -77,6 +77,8 @@ private:
     void StartDiscovery();
     void OnServerSelected(s64 index);
     void ConnectTo(const sphaira::ownfoil::Config& config);
+    void OpenCatalog(const sphaira::ownfoil::api::ConnectResult& connection, const sphaira::ownfoil::Config& config, std::vector<sphaira::ownfoil::api::ShopApp>& apps, s64 total);
+    void FinishCatalog(std::vector<sphaira::ownfoil::api::ShopApp>& apps, s64 total, const std::string& error);
     void ShowOptions();
     // the left panel Y brings up: which slice of the shop to show.
     void ShowCategories();
@@ -154,6 +156,7 @@ private:
     // no dialog for a connect: the list's place shows what is being connected to,
     // and B cancels it through m_connect_stop.
     bool m_connecting{};
+    bool m_catalog_preparing{};
     std::string m_connecting_name{};
     std::stop_source m_connect_stop{};
     std::unique_ptr<utils::Async> m_connect_async{};

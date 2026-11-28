@@ -19,6 +19,7 @@
 #include "defines.hpp"
 #include "evman.hpp"
 #include "i18n.hpp"
+#include "log.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -440,7 +441,7 @@ bool Menu::MoveAcrossPage(Controller* controller, TouchInfo* touch) {
 }
 
 void Menu::Update(Controller* controller, TouchInfo* touch) {
-    if (m_mode == Mode::Home && !m_loading && m_pending_page && (!m_loader || m_loader->HasFinished())) {
+    if (m_mode == Mode::Home && !m_catalog_preparing && !m_loading && m_pending_page && (!m_loader || m_loader->HasFinished())) {
         const auto next = *m_pending_page;
         m_pending_page.reset();
         LoadPage(next.page, next.focus);
@@ -675,7 +676,8 @@ void Menu::DrawHome(NVGcontext* vg, Theme* theme) {
     state.page = m_fetch_error.empty() ? "Página " + std::to_string(m_page + 1) + " / " + std::to_string(GetPageMax()) + " · ZL / ZR" : "No se pudo cargar · − Opciones para reintentar";
     const auto& catalog_status = m_catalog_status;
     if (catalog_status.partial && m_fetch_error.empty()) state.page += " · Parcial: " + std::to_string(catalog_status.unresolved_folders) + " carpetas sin identificar";
-    state.loading = m_loading;
+    if (m_catalog_preparing) state.page = "Completando catálogo…";
+    state.loading = m_loading || m_catalog_preparing;
     state.empty_text = !m_fetch_error.empty() ? "No se pudo cargar esta selección" : m_search.empty() ? "No hay juegos en esta selección" : "No hay resultados para esta búsqueda";
     int budget = 2;
     m_list->Draw(vg, theme, m_entries.size(), [this, &state, &budget](NVGcontext*, Theme*, const Vec4& bounds, s64 index) {
@@ -788,7 +790,15 @@ void Menu::ShowServerProfiles() {
     m_did_initial_setup = true;
     m_connect_stop.request_stop();
     m_connecting = false;
-    m_connect_async.reset();
+    if (m_catalog_preparing) {
+        m_catalog_preparing = false;
+        m_pending_page.reset();
+        m_refresh_requested = false;
+        // The stopped worker may still be inside curl. Leave it owned by the
+        // menu until it can be joined without holding up the store list.
+    } else {
+        m_connect_async.reset();
+    }
     ReloadSaved();
     SetMode(Mode::ServerList);
 }
@@ -1057,6 +1067,7 @@ void Menu::ConnectTo(const sphaira::ownfoil::Config& config) {
         connected_config.legacy_html = connect_result.legacy_html;
         connected_config.legacy_headers = connect_result.legacy_headers;
         bool saved_changed{};
+        bool has_initial_page{};
         std::vector<sphaira::ownfoil::api::ShopApp> fetched;
         std::string fetch_error;
         s64 total{};
@@ -1092,7 +1103,6 @@ void Menu::ConnectTo(const sphaira::ownfoil::Config& config) {
                 saved_changed = true;
             }
 
-            // the first page rides the same worker, so the grid appears full.
             if (info.features.shop) {
                 base_url = connect_result.base_url;
                 // made here rather than in the constructor, which runs at startup
@@ -1100,14 +1110,43 @@ void Menu::ConnectTo(const sphaira::ownfoil::Config& config) {
                 fs::FsNativeSd().CreateDirectoryRecursively(CACHE_PATH);
                 auto page_query = query;
                 if (PrepareQuery(page_query, base_url, connected_config, token, fetch_error)) {
-                    sphaira::ownfoil::api::FetchApps(base_url, connected_config, token, page_query, fetched, total, fetch_error);
+                    using namespace sphaira::ownfoil::api;
+                    std::vector<ShopApp> initial_page;
+                    has_initial_page = SupportsInitialCatalogPreview(base_url, connected_config, page_query)
+                        && FetchInitialCatalogPreview(base_url, connected_config, token, page_query, initial_page)
+                        && !initial_page.empty();
+                    if (has_initial_page && !token.stop_requested()) {
+                        evman::push(evman::CallbackEventData{
+                            [this, saved_changed, connection = connect_result, config = connected_config,
+                                apps = std::move(initial_page)]() mutable {
+                                if (saved_changed) ReloadSaved();
+                                m_catalog_preparing = true;
+                                const auto initial_count = apps.size();
+                                OpenCatalog(connection, config, apps, 0);
+                                log_write("[OWNFOIL] showing %zu games while the catalog loads\n", initial_count);
+                            },
+                            token
+                        }, false);
+                    }
+                    const auto ok = FetchApps(base_url, connected_config, token, page_query, fetched, total, fetch_error);
+                    if (has_initial_page && !ok && fetch_error.empty()) fetch_error = "No se pudo completar el catálogo.";
                 }
             }
         }
 
+        if (has_initial_page) {
+            evman::push(evman::CallbackEventData{
+                [this, total, apps = std::move(fetched), error = std::move(fetch_error)]() mutable {
+                    FinishCatalog(apps, total, error);
+                },
+                token
+            }, false);
+            return;
+        }
+
         evman::push(evman::CallbackEventData{
             [this, config, connect_result = std::move(connect_result), connected_config = std::move(connected_config),
-                saved_changed, fetched = std::move(fetched), fetch_error = std::move(fetch_error), total, base_url = std::move(base_url)]() mutable {
+                saved_changed, fetched = std::move(fetched), fetch_error = std::move(fetch_error), total]() mutable {
                 m_connecting = false;
                 SetShopConnection(false, false);
 
@@ -1138,28 +1177,58 @@ void Menu::ConnectTo(const sphaira::ownfoil::Config& config) {
                     return;
                 }
 
-                // Keep the previous working URL/account paired on a failed
-                // connection or catalog read, so B can return to that shop.
-                m_config = connected_config;
-                m_base_url = base_url;
-                m_directory_stack.clear();
-                m_folder_names.clear();
-                m_platform_choices = {"Nintendo Switch"};
-                m_sidebar_index = 0;
-                m_sidebar_offset = 0;
-                SetMode(Mode::Home);
-                ApplyPage(0, fetched, total);
-                if (!info.motd.empty()) {
-                    App::Push<MessageOfDayBox>(info.motd);
-                } else if (!connected_config.direct_catalog.empty()) {
-                    App::Notify(info.name + ": catálogo de la microSD");
-                } else {
-                    App::Notify(info.name + (connect_result.used_remote ? ": connected via remote address"_i18n : ": connected via local network"_i18n));
-                }
+                OpenCatalog(connect_result, connected_config, fetched, total);
             },
             token
         }, false);
     });
+}
+
+void Menu::OpenCatalog(const sphaira::ownfoil::api::ConnectResult& connection, const sphaira::ownfoil::Config& config,
+    std::vector<sphaira::ownfoil::api::ShopApp>& apps, s64 total) {
+    m_connecting = false;
+    m_config = config;
+    m_base_url = connection.base_url;
+    m_directory_stack.clear();
+    m_folder_names.clear();
+    m_pending_page.reset();
+    m_platform_choices = {"Nintendo Switch"};
+    m_sidebar_index = 0;
+    m_sidebar_offset = 0;
+    SetMode(Mode::Home);
+    ApplyPage(0, apps, total);
+
+    const auto& info = connection.info;
+    if (!info.motd.empty()) {
+        App::Push<MessageOfDayBox>(info.motd);
+    } else if (!config.direct_catalog.empty()) {
+        App::Notify(info.name + ": catálogo de la microSD");
+    } else {
+        App::Notify(info.name + (connection.used_remote ? ": connected via remote address"_i18n : ": connected via local network"_i18n));
+    }
+}
+
+void Menu::FinishCatalog(std::vector<sphaira::ownfoil::api::ShopApp>& apps, s64 total, const std::string& error) {
+    m_catalog_preparing = false;
+    if (!error.empty()) {
+        m_fetch_error = error;
+        App::Notify(m_config.name + ": " + error);
+        return;
+    }
+    log_write("[OWNFOIL] complete catalog ready\n");
+    if (m_pending_page) {
+        // A search or console change made while indexing supersedes this page.
+        UpdateCatalogSummary();
+        return;
+    }
+
+    auto focus = m_entry_index;
+    if (!m_entries.empty()) {
+        const auto& id = m_entries[m_entry_index].app.app_id;
+        const auto selected = std::find_if(apps.begin(), apps.end(), [&id](const auto& app) { return app.app_id == id; });
+        if (selected != apps.end()) focus = selected - apps.begin();
+    }
+    ApplyPage(0, apps, total, focus);
 }
 
 auto Menu::GetPageMax() -> s64 {
@@ -1264,7 +1333,7 @@ void Menu::LoadPage(s64 page, s64 focus) {
     // a few tens of milliseconds, and a dialog that appears and vanishes inside
     // that reads as slower than none. a request arriving meanwhile is held rather
     // than dropped, since `Order` can be flipped faster than the shop answers.
-    if (m_loading || (m_loader && !m_loader->HasFinished())) {
+    if (m_catalog_preparing || m_loading || (m_loader && !m_loader->HasFinished())) {
         m_pending_page = shop::PageTarget{page, focus};
         return;
     }

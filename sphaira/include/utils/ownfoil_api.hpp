@@ -99,6 +99,12 @@ struct ShopApp {
 // credentials are configured. tries local_address first, then remote_address.
 auto Connect(const Config& config, std::stop_token token) -> ConnectResult;
 
+// An optional first view while Foil Magica builds the full catalogue. These
+// cards have no complete count or pagination and do not populate the catalogue cache.
+auto SupportsInitialCatalogPreview(const std::string& base_url, const Config& config, const CatalogQuery& query) -> bool;
+auto FetchInitialCatalogPreview(const std::string& base_url, const Config& config, std::stop_token token, const CatalogQuery& query,
+    std::vector<ShopApp>& out) -> bool;
+
 // fetches one page, and `total` for the whole category, which the counter draws.
 auto FetchApps(const std::string& base_url, const Config& config, std::stop_token token, const CatalogQuery& query, std::vector<ShopApp>& out, s64& total, std::string& error) -> bool;
 

@@ -1925,6 +1925,46 @@ static auto FetchScopedNativePage(const std::string& base_url, const Config& con
     return true;
 }
 
+auto SupportsInitialCatalogPreview(const std::string& base_url, const Config& config, const CatalogQuery& query) -> bool {
+    if (config.json_index || config.legacy_html || !config.direct_catalog.empty()
+        || (config.backend != Backend::Auto && config.backend != Backend::Native)
+        || query.category != Category::All || query.page != 1 || query.page_size <= 0
+        || query.platform != "Nintendo Switch"
+        || !IsSameOrigin("https://foil.magica.synology.me/", base_url)) return false;
+
+    CatalogQuery selection;
+    selection.order_field = query.order_field;
+    selection.descending = query.descending;
+    std::scoped_lock lock(g_native_library_mutex);
+    // An existing index needs only the ordinary visible-page request.
+    return !g_native_library.groups || !g_native_library.Account(base_url, config)
+        || !g_native_library.query.SameSelection(selection);
+}
+
+auto FetchInitialCatalogPreview(const std::string& base_url, const Config& config, std::stop_token token, const CatalogQuery& query,
+    std::vector<ShopApp>& out) -> bool {
+    out.clear();
+    if (token.stop_requested() || !SupportsInitialCatalogPreview(base_url, config, query)) return false;
+
+    auto page = query;
+    page.page_size = std::min<s64>(page.page_size, 100);
+    std::vector<ShopApp> apps;
+    s64 ignored_total{};
+    std::string ignored_error;
+    if (!FetchNativePage(base_url, config, token, page, apps, ignored_total, ignored_error) || token.stop_requested()) return false;
+
+    // The small first response cannot supply the same platform evidence as the
+    // full library. Only show identified Switch games until that scan finishes.
+    for (auto& app : apps) {
+        if (!MatchesPlatform(query.platform, app.platform) || app.app_id.size() != 16 || index::Id(app.app_id).empty()
+            || index::IsPlaceholderName(app.name, app.app_id) || index::FindRetroSeries(app.app_id)
+            || !index::BrandedRetroPlatform(app.name).empty()) continue;
+        out.push_back(std::move(app));
+        if (out.size() == static_cast<std::size_t>(page.page_size)) break;
+    }
+    return !out.empty();
+}
+
 auto FetchApps(const std::string& base_url, const Config& config, std::stop_token token, const CatalogQuery& query, std::vector<ShopApp>& out, s64& total, std::string& error) -> bool {
     out.clear();
     total = 0;
