@@ -2,7 +2,6 @@
 
 #include "utils/ownfoil.hpp"
 #include "utils/ownfoil_query.hpp"
-#include <functional>
 #include <string>
 #include <vector>
 #include <stop_token>
@@ -103,17 +102,8 @@ auto Connect(const Config& config, std::stop_token token) -> ConnectResult;
 auto UsesNativeCatalogCards(const std::string& base_url, const Config& config) -> bool;
 auto UsesNativeFoilCatalog(const std::string& base_url, const Config& config) -> bool;
 
-// An optional first view while Foil Magica builds the full catalogue. These
-// cards have no complete count or pagination and do not populate the catalogue cache.
-auto SupportsInitialCatalogPreview(const std::string& base_url, const Config& config, const CatalogQuery& query) -> bool;
-auto FetchInitialCatalogPreview(const std::string& base_url, const Config& config, std::stop_token token, const CatalogQuery& query,
-    std::vector<ShopApp>& out) -> bool;
-
-// Foil can publish a pageable native index before resolving missing names.
-// This callback runs on the caller's worker and precedes the final result.
-using NativeCatalogReady = std::function<void(std::vector<ShopApp> apps, s64 total)>;
 auto FetchApps(const std::string& base_url, const Config& config, std::stop_token token, const CatalogQuery& query,
-    std::vector<ShopApp>& out, s64& total, std::string& error, const NativeCatalogReady& on_native_catalog_ready = {}) -> bool;
+    std::vector<ShopApp>& out, s64& total, std::string& error) -> bool;
 
 // Available labels in the already-loaded JSON/HTML directory; no network request.
 // Public metadata only: never sends the Ownfoil account or a session cookie.

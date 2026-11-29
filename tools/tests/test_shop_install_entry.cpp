@@ -148,6 +148,33 @@ struct Menu {
 
 #include "production_install_entry.inc"
 
+#include "../../sphaira/include/ui/shop_cover_cache.hpp"
+
+namespace sphaira::ui::menu::ownfoil {
+struct ShopCardTexture { int handle{}; };
+}
+
+static void CheckRecentCoverTextures() {
+    using namespace sphaira::ui::menu::ownfoil;
+    RecentShopCovers cache;
+    const auto generation = cache.Generation();
+    const auto cover = std::make_shared<ShopCardTexture>(ShopCardTexture{123});
+    cache.Remember(generation, "a", "/cover.png", true, cover);
+    cache.Remember(generation, "b", "/cover.png", true, std::make_shared<ShopCardTexture>());
+    const auto returned = cache.Find("a", "/cover.png", true);
+    assert(returned == cover && returned->handle == 123);
+    assert(!cache.Find("a", "/other.png", true) && !cache.Find("a", "/cover.png", false));
+
+    for (std::size_t i = 0; i < RecentShopCovers::Capacity - 1; ++i) {
+        cache.Remember(generation, std::to_string(i), {}, false, std::make_shared<ShopCardTexture>());
+    }
+    assert(cache.Find("a", "/cover.png", true) == cover);
+    assert(!cache.Find("b", "/cover.png", true));
+    cache.Clear();
+    cache.Remember(generation, "a", "/cover.png", true, cover);
+    assert(!cache.Find("a", "/cover.png", true) && returned->handle == 123);
+}
+
 static void CheckSlowServer(bool touch) {
     App::screen.reset();
     App::notice.clear();
@@ -231,6 +258,7 @@ static void CheckUpdateChoice(bool already_installed) {
 }
 
 int main() {
+    CheckRecentCoverTextures();
     CheckUpdateChoice(true);
     CheckUpdateChoice(false);
     assert(FormatInstallVersion({false, {"patch", "nsp"}}) == "Actualización");

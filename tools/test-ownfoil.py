@@ -102,7 +102,7 @@ def main():
     subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O1", "-I", compiler_path(args.cxx, ROOT / "sphaira/include"), "-I", compiler_path(args.cxx, args.yyjson), compiler_path(args.cxx, ROOT / "tools/tests/test_ownfoil_catalog.cpp"), compiler_path(args.cxx, obj), "-o", compiler_path(args.cxx, catalog_exe)], check=True)
     api = (ROOT / "sphaira/source/utils/ownfoil_api.cpp").read_text(encoding="utf-8")
     native_types = api[api.index("struct NativePlatformGroups {"):api.index("std::mutex g_public_artwork_mutex;")]
-    native_scope = api[api.index("static void ClassifyNativeGroups("):api.index("\nauto FetchApps(")]
+    native_scope = api[api.index("class NativeDirectoryFetch {"):api.index("\nauto FetchApps(")]
     (args.output / "production_native_groups.inc").write_text(native_types + native_scope, encoding="utf-8")
     native_exe = args.output / ("test_native_platforms.exe" if sys.platform == "win32" else "test_native_platforms")
     subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O1",

@@ -5,6 +5,7 @@
 #include "utils/ownfoil_diagnostic.hpp"
 #include "utils/ownfoil_catalog.hpp"
 #include "utils/ownfoil_browse.hpp"
+#include "utils/thread.hpp"
 
 #include "download.hpp"
 #include "defines.hpp"
@@ -1515,14 +1516,13 @@ struct NativePlatformGroups {
     };
     std::vector<Game> games;
     std::unordered_map<std::string, std::vector<size_t>> platforms;
-    // Native card metadata in the same order as games, shared while names refine.
+    // Native card metadata in the same order as games.
     std::shared_ptr<const std::vector<Card>> cards;
 };
 struct NativeLibraryCache {
     std::string url, user, pass, provider;
     CatalogQuery query;
     std::shared_ptr<const NativePlatformGroups> groups;
-    std::stop_token enrichment;
     bool Account(const std::string& address, const Config& config) const {
         return url == address && user == config.user && pass == config.pass && provider == config.artwork_search_url;
     }
@@ -1530,6 +1530,7 @@ struct NativeLibraryCache {
 std::mutex g_native_library_mutex;
 NativeLibraryCache g_native_library;
 NativeLibraryCache g_foil_native_library;
+std::uint64_t g_foil_native_generation{};
 
 auto UsesNativeCatalogCards(const std::string& base_url, const Config& config) -> bool {
     return !config.json_index && !config.legacy_html && config.direct_catalog.empty()
@@ -1685,7 +1686,9 @@ void InvalidateCatalog(const std::string& base_url, const Config& config) {
     const auto path = CatalogSnapshotPath(config.resolved_url.empty() ? base_url : config.resolved_url, config);
     std::remove(path.c_str());
     std::remove((path + ".bak").c_str());
-    auto& library = UsesNativeFoilCatalog(base_url, config) ? g_foil_native_library : g_native_library;
+    const bool foil = UsesNativeFoilCatalog(base_url, config);
+    if (foil) ++g_foil_native_generation;
+    auto& library = foil ? g_foil_native_library : g_native_library;
     if (library.Account(base_url, config)) library = {};
     std::erase_if(g_public_artwork_cache, [&config](const auto& entry) { return entry.first.starts_with(config.artwork_search_url + '#'); });
     g_index_cache.Invalidate(base_url, config.user, config.pass, config.direct_catalog);
@@ -1700,7 +1703,7 @@ auto CachedPlatforms(const std::string& base_url, const Config& config) -> std::
         std::scoped_lock lock(g_native_library_mutex);
         std::vector<std::string> platforms;
         const auto& library = UsesNativeFoilCatalog(base_url, config) ? g_foil_native_library : g_native_library;
-        if (library.Account(base_url, config) && library.groups && !library.enrichment.stop_requested()) {
+        if (library.Account(base_url, config) && library.groups) {
             for (const auto& [label, games] : library.groups->platforms)
                 if (!games.empty()) platforms.push_back(label.empty() ? "__unknown__" : label);
             std::sort(platforms.begin(), platforms.end());
@@ -1830,6 +1833,36 @@ static auto FetchNativeDirectoryMetadata(const std::string& base_url, const Conf
     return files;
 }
 
+class NativeDirectoryFetch {
+public:
+    NativeDirectoryFetch(const std::string& base_url, const Config& config, std::stop_token token)
+    : m_cancel{token, Cancel{m_stop}}, m_worker{[this, &base_url, &config] {
+        log_write("[OWNFOIL] reading directory names alongside catalog pages\n");
+        m_files = FetchNativeDirectoryMetadata(base_url, config, m_stop.get_token());
+        log_write("[OWNFOIL] directory names worker finished\n");
+    }} {}
+
+    ~NativeDirectoryFetch() { m_stop.request_stop(); }
+
+    auto Started() const -> bool { return m_worker.IsRunning(); }
+
+    auto Collect() -> std::vector<index::File> {
+        m_worker.WaitForExit();
+        return std::move(m_files);
+    }
+
+private:
+    struct Cancel {
+        std::stop_source& stop;
+        void operator()() const noexcept { stop.request_stop(); }
+    };
+    std::stop_source m_stop;
+    std::stop_callback<Cancel> m_cancel;
+    std::vector<index::File> m_files;
+    // Destroy the worker first so it can release its borrowed inputs safely.
+    utils::Async m_worker;
+};
+
 static void ClassifyNativeGroups(NativePlatformGroups& groups, const Config& config) {
     auto& games = groups.games;
     const auto eligible = [](const NativePlatformGroups::Game&) { return true; };
@@ -1930,7 +1963,7 @@ static auto FetchNativeGroupedPage(const NativePlatformGroups& groups, const std
 }
 
 static auto FetchScopedNativePage(const std::string& base_url, const Config& config, std::stop_token token, const CatalogQuery& query,
-    std::vector<ShopApp>& out, s64& total, std::string& error, const NativeCatalogReady& on_native_catalog_ready = {}) -> bool {
+    std::vector<ShopApp>& out, s64& total, std::string& error) -> bool {
     // Use one ordered index for browsing and search. Ownfoil's search does not
     // fold accents, and classifying only its matches can omit retro landmarks.
     CatalogQuery selection;
@@ -1938,25 +1971,25 @@ static auto FetchScopedNativePage(const std::string& base_url, const Config& con
     selection.descending = query.descending;
     const bool foil = UsesNativeFoilCatalog(base_url, config);
     const bool indexed_cards = UsesNativeCatalogCards(base_url, config);
-    const bool progressive = foil && on_native_catalog_ready
-        && query.category == Category::All && query.page == 1 && query.page_size > 0 && query.platform == "Nintendo Switch";
     auto& library = foil ? g_foil_native_library : g_native_library;
     const auto matches_selection = [&] {
         return library.groups && library.Account(base_url, config) && library.query.SameSelection(selection)
             && static_cast<bool>(library.groups->cards) == indexed_cards;
     };
-    std::shared_ptr<const NativePlatformGroups> previous, groups;
+    std::shared_ptr<const NativePlatformGroups> groups;
+    std::uint64_t foil_generation{};
     {
         std::scoped_lock lock(g_native_library_mutex);
-        if (library.enrichment.stop_requested()) library = {};
-        previous = library.groups;
-        if (matches_selection()) groups = previous;
+        if (matches_selection()) groups = library.groups;
+        else if (foil) foil_generation = ++g_foil_native_generation;
     }
     if (groups) return FetchNativeGroupedPage(*groups, base_url, config, token, query, out, total, error);
 
     auto found = std::make_shared<NativePlatformGroups>();
     auto& games = found->games;
     auto cards = indexed_cards ? std::make_shared<std::vector<NativePlatformGroups::Card>>() : nullptr;
+    std::unique_ptr<NativeDirectoryFetch> directory;
+    bool needs_names{};
     auto batch = selection;
     batch.page_size = 1000;
     s64 consumed{}, reported{};
@@ -1975,108 +2008,50 @@ static auto FetchScopedNativePage(const std::string& base_url, const Config& con
                 if (app.app_id.size() != 16 || index::Id(app.app_id).empty()) continue;
                 cards->push_back({std::move(app.publisher), std::move(app.icon), std::move(app.banner)});
             }
+            if (!needs_names && index::IsPlaceholderName(app.name, app.app_id)) {
+                needs_names = true;
+                if (foil && consumed < reported && !token.stop_requested()) {
+                    directory = std::make_unique<NativeDirectoryFetch>(base_url, config, token);
+                    if (!directory->Started()) directory.reset();
+                }
+            }
             games.push_back({std::move(app.app_id), std::move(app.name), std::move(app.platform), {}, app.platform_learned});
         }
         if (consumed >= reported || rows.empty()) break;
     }
     found->cards = std::move(cards);
 
-    const auto needs_names = std::any_of(games.begin(), games.end(), [](const auto& game) {
-        return index::IsPlaceholderName(game.name, game.id);
-    });
-    std::shared_ptr<const NativePlatformGroups> provisional;
-    if (progressive && needs_names && !token.stop_requested()) {
-        auto early = std::make_shared<NativePlatformGroups>();
-        early->games = games;
-        early->cards = found->cards;
-        ClassifyNativeGroups(*early, config);
-        std::vector<ShopApp> first_page;
-        s64 first_total{};
-        std::string first_error;
-        if (FetchNativeGroupedPage(*early, base_url, config, token, query, first_page, first_total, first_error)
-            && !first_page.empty() && !token.stop_requested()) {
-            {
-                std::scoped_lock lock(g_native_library_mutex);
-                if (library.groups == previous) {
-                    provisional = std::move(early);
-                    library = {base_url, config.user, config.pass, config.artwork_search_url, selection, provisional, token};
-                }
-            }
-            if (provisional && !token.stop_requested()) on_native_catalog_ready(std::move(first_page), first_total);
+    if (token.stop_requested()) return false;
+    if (needs_names) {
+        const auto metadata = directory ? directory->Collect() : FetchNativeDirectoryMetadata(base_url, config, token);
+        if (token.stop_requested()) return false;
+        index::ApplyDirectoryNames(games, metadata);
+        for (auto& game : games) {
+            if (game.platform.empty()) game.platform = index::PlatformFromTags(game.name);
         }
     }
-
-    if (needs_names && !token.stop_requested()) {
-        const auto metadata = FetchNativeDirectoryMetadata(base_url, config, token);
-        if (!token.stop_requested()) {
-            index::ApplyDirectoryNames(games, metadata);
-            for (auto& game : games) {
-                if (game.platform.empty()) game.platform = index::PlatformFromTags(game.name);
-            }
-        }
-    }
-    if (!token.stop_requested()) ClassifyNativeGroups(*found, config);
+    ClassifyNativeGroups(*found, config);
 
     {
         std::scoped_lock lock(g_native_library_mutex);
-        if (token.stop_requested()) {
-            if (provisional && library.groups == provisional) library = {};
-            return false;
-        }
-        if (progressive && library.groups != (provisional ? provisional : previous)) {
-            // A refresh, sort change or another account superseded the snapshot.
-            if (matches_selection() && !library.enrichment.stop_requested()) groups = library.groups;
+        if (token.stop_requested()) return false;
+        if (foil && foil_generation != g_foil_native_generation) {
+            // A refresh, sort change or another account superseded this build.
+            if (matches_selection()) groups = library.groups;
             if (!groups) {
-                error = "El catálogo cambió mientras se completaban los nombres.";
+                error = "El catálogo cambió mientras se cargaba.";
                 return false;
             }
         } else {
             groups = std::move(found);
-            library = {base_url, config.user, config.pass, config.artwork_search_url, selection, groups, {}};
+            library = {base_url, config.user, config.pass, config.artwork_search_url, selection, groups};
         }
     }
     return FetchNativeGroupedPage(*groups, base_url, config, token, query, out, total, error);
 }
 
-auto SupportsInitialCatalogPreview(const std::string& base_url, const Config& config, const CatalogQuery& query) -> bool {
-    if (query.category != Category::All || query.page != 1 || query.page_size <= 0
-        || query.platform != "Nintendo Switch" || !UsesNativeFoilCatalog(base_url, config)) return false;
-
-    CatalogQuery selection;
-    selection.order_field = query.order_field;
-    selection.descending = query.descending;
-    std::scoped_lock lock(g_native_library_mutex);
-    // An existing index needs only the ordinary visible-page request.
-    return !g_foil_native_library.groups || !g_foil_native_library.Account(base_url, config)
-        || !g_foil_native_library.query.SameSelection(selection) || g_foil_native_library.enrichment.stop_requested();
-}
-
-auto FetchInitialCatalogPreview(const std::string& base_url, const Config& config, std::stop_token token, const CatalogQuery& query,
-    std::vector<ShopApp>& out) -> bool {
-    out.clear();
-    if (token.stop_requested() || !SupportsInitialCatalogPreview(base_url, config, query)) return false;
-
-    auto page = query;
-    page.page_size = std::min<s64>(page.page_size, 100);
-    std::vector<ShopApp> apps;
-    s64 ignored_total{};
-    std::string ignored_error;
-    if (!FetchNativePage(base_url, config, token, page, apps, ignored_total, ignored_error) || token.stop_requested()) return false;
-
-    // The small first response cannot supply the same platform evidence as the
-    // full library. Only show identified Switch games until that scan finishes.
-    for (auto& app : apps) {
-        if (!MatchesPlatform(query.platform, app.platform) || app.app_id.size() != 16 || index::Id(app.app_id).empty()
-            || index::IsPlaceholderName(app.name, app.app_id) || index::FindRetroSeries(app.app_id)
-            || !index::BrandedRetroPlatform(app.name).empty()) continue;
-        out.push_back(std::move(app));
-        if (out.size() == static_cast<std::size_t>(page.page_size)) break;
-    }
-    return !out.empty();
-}
-
 auto FetchApps(const std::string& base_url, const Config& config, std::stop_token token, const CatalogQuery& query,
-    std::vector<ShopApp>& out, s64& total, std::string& error, const NativeCatalogReady& on_native_catalog_ready) -> bool {
+    std::vector<ShopApp>& out, s64& total, std::string& error) -> bool {
     out.clear();
     total = 0;
     if (config.json_index) return FetchIndexApps(base_url, config, token, query, out, total, error);
@@ -2085,7 +2060,7 @@ auto FetchApps(const std::string& base_url, const Config& config, std::stop_toke
         || (query.category == Category::Dlc && query.title_ids.empty())
         || (query.category == Category::Search && query.search.empty())) return true;
     if (query.category == Category::Search || query.category == Category::All)
-        return FetchScopedNativePage(base_url, config, token, query, out, total, error, on_native_catalog_ready);
+        return FetchScopedNativePage(base_url, config, token, query, out, total, error);
     return FetchNativePage(base_url, config, token, query, out, total, error);
 }
 

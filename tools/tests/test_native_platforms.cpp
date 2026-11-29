@@ -4,13 +4,36 @@
 #include "utils/ownfoil_profile.hpp"
 #include "utils/ownfoil_query.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cassert>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <stop_token>
+#include <thread>
 #include <unordered_map>
+
+namespace sphaira::utils {
+
+bool fail_worker_start{};
+
+class Async {
+public:
+    explicit Async(std::function<void()>&& callback) {
+        if (!fail_worker_start) m_worker = std::thread(std::move(callback));
+    }
+    ~Async() { WaitForExit(); }
+    bool IsRunning() const { return m_worker.joinable(); }
+    void WaitForExit() { if (m_worker.joinable()) m_worker.join(); }
+
+private:
+    std::thread m_worker;
+};
+
+} // namespace sphaira::utils
 
 namespace sphaira::ownfoil::api {
 using s64 = std::int64_t;
@@ -29,15 +52,17 @@ struct ShopApp {
     ShopImage icon{}, banner{};
 };
 
-using NativeCatalogReady = std::function<void(std::vector<ShopApp> apps, s64 total)>;
-
 std::vector<ShopApp> catalog;
 std::vector<Category> requests;
 std::vector<index::File> directory_metadata;
 std::vector<index::Artwork> public_catalog;
 std::vector<std::pair<s64, size_t>> indexed_pages;
-size_t directory_requests{};
-size_t preview_requests{};
+std::atomic_size_t directory_requests{};
+std::atomic_bool directory_interrupted{};
+std::mutex directory_mutex;
+std::condition_variable_any directory_gate;
+std::function<bool()> second_identity_page;
+bool hold_directory{}, directory_entered{}, release_directory{};
 bool incomplete_response{};
 bool stale_card_platform{};
 bool fail_next_favorites{};
@@ -45,6 +70,11 @@ bool fail_next_favorites{};
 void log_write(const char* format, long long page, size_t count) {
     assert(std::string_view(format) == "[OWNFOIL] showing indexed page %lld (%zu games)\n");
     indexed_pages.emplace_back(page, count);
+}
+
+void log_write(const char* format) {
+    assert(std::string_view(format) == "[OWNFOIL] reading directory names alongside catalog pages\n"
+        || std::string_view(format) == "[OWNFOIL] directory names worker finished\n");
 }
 
 // The transport helper is outside this host fixture. This mock distinguishes
@@ -80,10 +110,8 @@ bool FetchNativePage(const std::string& server, const Config&, std::stop_token, 
     // Ownfoil's server-side search uses SQLite LIKE, which does not fold accents.
     // The Switch should request the complete identity list without a search term.
     assert(query.category == Category::All && query.search.empty());
-    if (!identities_only) {
-        assert(server == "https://foil.magica.synology.me/" && query.page == 1 && query.page_size <= 100);
-        ++preview_requests;
-    }
+    assert(identities_only);
+    if (query.page == 2 && second_identity_page && !second_identity_page()) return false;
     total = static_cast<s64>(catalog.size());
     if (incomplete_response) return true;
     const auto first = (query.page - 1) * query.page_size;
@@ -97,8 +125,17 @@ bool FetchNativePage(const std::string& server, const Config&, std::stop_token, 
     return true;
 }
 
-auto FetchNativeDirectoryMetadata(const std::string&, const Config&, std::stop_token) -> std::vector<index::File> {
+auto FetchNativeDirectoryMetadata(const std::string&, const Config&, std::stop_token token) -> std::vector<index::File> {
     ++directory_requests;
+    if (hold_directory) {
+        std::unique_lock lock(directory_mutex);
+        directory_entered = true;
+        directory_gate.notify_all();
+        if (!directory_gate.wait(lock, token, [] { return release_directory; })) {
+            directory_interrupted = true;
+            return {};
+        }
+    }
     return directory_metadata;
 }
 
@@ -360,21 +397,21 @@ int main() {
     assert(rows.front().name == "Alternate handheld title");
 
     constexpr auto foil = "https://foil.magica.synology.me/";
+    constexpr auto tienda = "https://tienda.magica.synology.me/";
     CatalogQuery first_page;
     first_page.platform = "Nintendo Switch";
-    first_page.page_size = 20;
+    first_page.page_size = 1;
     Config foil_config;
-    foil_config.user = "foil-preview";
+    foil_config.user = "foil-account";
     g_native_library = {};
     g_foil_native_library = {};
-    assert(!SupportsInitialCatalogPreview("https://tienda.magica.synology.me/", foil_config, first_page));
-    assert(!SupportsInitialCatalogPreview("http://foil.magica.synology.me/", foil_config, first_page));
-    assert(!SupportsInitialCatalogPreview("https://foil.magica.synology.me.other.invalid/", foil_config, first_page));
+    assert(UsesNativeFoilCatalog(foil, foil_config));
+    assert(!UsesNativeFoilCatalog(tienda, foil_config));
+    assert(!UsesNativeFoilCatalog("http://foil.magica.synology.me/", foil_config));
+    assert(!UsesNativeFoilCatalog("https://foil.magica.synology.me.other.invalid/", foil_config));
     foil_config.backend = Backend::LegacyHtml;
-    assert(!SupportsInitialCatalogPreview(foil, foil_config, first_page));
     assert(!UsesNativeCatalogCards(foil, foil_config));
     foil_config.backend = Backend::Native;
-    assert(UsesNativeFoilCatalog(foil, foil_config));
     assert(UsesNativeCatalogCards("http://192.168.1.9:8465/", foil_config));
     assert(!UsesNativeCatalogCards("file:///catalog", foil_config));
     foil_config.json_index = true;
@@ -383,24 +420,7 @@ int main() {
     foil_config.direct_catalog = "catalog.json";
     assert(!UsesNativeFoilCatalog(foil, foil_config));
     foil_config.direct_catalog.clear();
-    catalog = {{"0100000000001000", "Nintendo Switch", "Real title"},
-        {"0100000000002000", "Nintendo Switch", "Unrecognized"},
-        {"0100C34019218000", "Nintendo Switch", "Arcade Archives BARADUKE", true},
-        {"0557200000010000", "Nintendo Switch", "1942"}};
-    requests.clear();
-    assert(SupportsInitialCatalogPreview(foil, foil_config, first_page));
-    assert(FetchInitialCatalogPreview(foil, foil_config, {}, first_page, rows));
-    assert(preview_requests == 1 && requests == std::vector{Category::All});
-    assert(rows.size() == 1 && rows.front().app_id == catalog[0].app_id && !g_foil_native_library.groups);
-    assert(!FetchInitialCatalogPreview(foil, foil_config, stopped.get_token(), first_page, rows));
-    assert(rows.empty() && preview_requests == 1);
 
-    assert(FetchScopedNativePage(foil, foil_config, {}, first_page, rows, total, error));
-    assert(!SupportsInitialCatalogPreview(foil, foil_config, first_page));
-    foil_config.user = "another-foil-account";
-    assert(SupportsInitialCatalogPreview(foil, foil_config, first_page));
-
-    // The optional metadata supplement runs after the real index is pageable.
     catalog = {{"0100000000001000", "Nintendo Switch", "First Switch game"},
         {"0100000000002000", "Nintendo Switch", "Second Switch game"},
         {"0585200000050000", "", "Unrecognized"},
@@ -410,115 +430,160 @@ int main() {
     catalog[0].publisher = "Known publisher";
     catalog[0].icon = {"https://foil.magica.synology.me/icons/first", true};
     catalog[0].banner = {"https://images.example.invalid/first", false};
+    for (int i = 1; i <= 997; ++i) {
+        char id[17]{};
+        std::snprintf(id, sizeof(id), "01001234%04X0000", static_cast<unsigned>(i));
+        catalog.push_back({id, "Nintendo Switch", "Switch game"});
+    }
+    catalog.push_back({"0527500000010000", "Nintendo DS", "DS game from the last batch"});
     directory_metadata = {metadata_file(catalog[2].app_id, "Pok\u00e9mon Retro"),
         metadata_file(catalog[3].app_id, "3x3 Eyes - Juuma Houkan"),
         metadata_file(catalog[4].app_id, "7th Saga Redux, The"),
         metadata_file("0585200000070000", "Pok\u00e9mon outside the authorized list")};
-    directory_requests = 0;
-    first_page.page_size = 1;
-    rows.clear();
-    int ready_calls{};
-    const auto read_second_page = [&](std::vector<ShopApp> apps, s64 count) {
-        ++ready_calls;
-        assert(directory_requests == 0);
-        assert(count == 2 && apps.size() == 1 && apps.front().app_id == catalog[0].app_id);
-        assert(apps.front().title_id == catalog[0].app_id && apps.front().artwork_id == catalog[0].app_id);
-        assert(apps.front().publisher == catalog[0].publisher);
-        assert(apps.front().icon.url == catalog[0].icon.url && apps.front().icon.local);
-        assert(apps.front().banner.url == catalog[0].banner.url && !apps.front().banner.local);
-        assert(g_foil_native_library.Account(foil, foil_config));
-        const auto request_count = requests.size();
-        auto second_page = first_page;
-        second_page.page = 2;
-        std::vector<ShopApp> page_rows;
-        s64 page_total{};
-        assert(FetchScopedNativePage(foil, foil_config, {}, second_page, page_rows, page_total, error));
-        assert(page_total == 2 && page_rows.size() == 1 && page_rows.front().app_id == catalog[1].app_id);
-        assert(requests.size() == request_count);
+
+    const auto wait_for_directory = [] {
+        std::unique_lock lock(directory_mutex);
+        assert(directory_gate.wait_for(lock, std::chrono::seconds(3), [] { return directory_entered; }));
     };
+    const auto allow_directory = [] {
+        std::scoped_lock lock(directory_mutex);
+        release_directory = true;
+        directory_gate.notify_all();
+    };
+
+    // The directory lookup arrives while identity page two is still pending.
+    // Neither the first page nor the platform map is published until both finish.
+    directory_requests = 0;
+    hold_directory = true;
+    second_identity_page = [&] {
+        wait_for_directory();
+        assert(!g_foil_native_library.groups);
+        allow_directory();
+        return true;
+    };
+    rows.clear();
     requests.clear();
-    assert(FetchScopedNativePage(foil, foil_config, {}, first_page, rows, total, error, read_second_page));
-    assert(ready_calls == 1 && directory_requests == 1 && total == 2 && rows.size() == 1);
-    assert(requests == std::vector{Category::All});
+    assert(FetchScopedNativePage(foil, foil_config, {}, first_page, rows, total, error));
+    assert(directory_requests == 1 && total == 999 && rows.size() == 1);
+    assert((requests == std::vector{Category::All, Category::All}));
+    assert(rows.front().title_id == catalog[0].app_id && rows.front().artwork_id == catalog[0].app_id);
+    assert(rows.front().publisher == catalog[0].publisher);
+    assert(rows.front().icon.url == catalog[0].icon.url && rows.front().icon.local);
+    assert(rows.front().banner.url == catalog[0].banner.url && !rows.front().banner.local);
     const auto parked_foil = g_foil_native_library.groups;
-    auto retro_search = first_page;
+    assert(parked_foil->platforms.contains("Super Nintendo"));
+    assert(parked_foil->platforms.contains("Nintendo DS"));
+
+    hold_directory = false;
+    second_identity_page = {};
+    auto second_page = first_page;
+    second_page.page = 2;
+    rows.clear();
+    assert(FetchScopedNativePage(foil, foil_config, {}, second_page, rows, total, error));
+    assert(requests.size() == 2 && total == 999 && rows.size() == 1 && rows.front().app_id == catalog[1].app_id);
+    auto retro_page = first_page;
+    retro_page.platform = "Super Nintendo";
+    rows.clear();
+    assert(FetchScopedNativePage(foil, foil_config, {}, retro_page, rows, total, error));
+    assert(requests.size() == 2 && total == 3 && rows.size() == 1 && rows.front().name == "Pok\u00e9mon Retro");
+
+    auto retro_search = retro_page;
     retro_search.category = Category::Search;
-    retro_search.platform = "Super Nintendo";
     retro_search.search = "pokemon";
     rows.clear();
-    assert(requests == std::vector{Category::All});
     assert(FetchScopedNativePage(foil, foil_config, {}, retro_search, rows, total, error));
+    assert(requests.size() == 3 && requests.back() == Category::Favorites && directory_requests == 1);
     assert(total == 1 && rows.size() == 1 && rows.front().app_id == catalog[2].app_id);
-    assert(rows.front().name == "Pok\u00e9mon Retro" && directory_requests == 1);
-    assert(requests.size() == 2 && requests.back() == Category::Favorites);
-    constexpr auto tienda = "https://tienda.magica.synology.me/";
+    fail_next_favorites = true;
     rows.clear();
-    assert(FetchScopedNativePage(tienda, config, {}, first_page, rows, total, error,
-        [&](std::vector<ShopApp>, s64) { assert(false); }));
-    assert(g_foil_native_library.groups == parked_foil && !SupportsInitialCatalogPreview(foil, foil_config, first_page));
-    assert(requests.size() == 3 && requests.back() == Category::All);
-    auto tienda_second_page = first_page;
-    tienda_second_page.page = 2;
-    rows.clear();
-    assert(FetchScopedNativePage(tienda, config, {}, tienda_second_page, rows, total, error));
-    assert(requests.size() == 3 && total == 2 && rows.size() == 1 && rows.front().app_id == catalog[1].app_id);
+    assert(!FetchScopedNativePage(foil, foil_config, {}, retro_search, rows, total, error));
+    assert(!fail_next_favorites);
 
-    // Changing the same account to legacy must never reuse its indexed cards.
+    // Tienda still performs names discovery sequentially and still pages locally.
+    directory_requests = 0;
+    second_identity_page = [] {
+        assert(directory_requests == 0);
+        return true;
+    };
+    requests.clear();
+    rows.clear();
+    assert(FetchScopedNativePage(tienda, config, {}, first_page, rows, total, error));
+    rows.clear();
+    assert(FetchScopedNativePage(tienda, config, {}, second_page, rows, total, error));
+    assert(directory_requests == 1 && (requests == std::vector{Category::All, Category::All}));
+    assert(total == 999 && rows.size() == 1 && rows.front().app_id == catalog[1].app_id);
+    assert(g_foil_native_library.groups == parked_foil);
+
+    directory_requests = 0;
+    requests.clear();
     auto legacy_config = config;
     legacy_config.legacy_html = true;
     rows.clear();
     assert(FetchScopedNativePage(tienda, legacy_config, {}, first_page, rows, total, error));
-    assert(requests.size() == 5 && requests[3] == Category::All && requests[4] == Category::Favorites);
+    assert(directory_requests == 1 && (requests == std::vector{Category::All, Category::All, Category::Favorites}));
 
-    // Ordinary Foil pages stay available if the detail request for search fails.
-    fail_next_favorites = true;
+    // Failure to launch the worker still runs the normal authenticated lookup.
+    const auto foil_account = foil_config;
+    foil_config.user = "foil-fallback";
+    directory_requests = 0;
+    sphaira::utils::fail_worker_start = true;
     rows.clear();
-    const auto requests_before_warm_page = requests.size();
-    auto retro_page = first_page;
-    retro_page.platform = "Super Nintendo";
     assert(FetchScopedNativePage(foil, foil_config, {}, retro_page, rows, total, error));
-    assert(total == 3 && rows.size() == 1 && rows.front().name == "Pok\u00e9mon Retro");
-    assert(requests.size() == requests_before_warm_page);
+    assert(directory_requests == 1 && total == 3 && rows.size() == 1);
+    sphaira::utils::fail_worker_start = false;
+    const auto completed_foil = g_foil_native_library.groups;
+
+    // An aborted or failed second page cancels the child and leaves the
+    // previously completed snapshot intact.
+    hold_directory = true;
+    for (const bool cancel_parent : {false, true}) {
+        release_directory = false;
+        directory_entered = false;
+        directory_interrupted = false;
+        directory_requests = 0;
+        std::stop_source cancel;
+        second_identity_page = [&] {
+            wait_for_directory();
+            if (cancel_parent) cancel.request_stop();
+            return false;
+        };
+        rows.clear();
+        assert(!FetchScopedNativePage(foil, foil_account, cancel.get_token(), first_page, rows, total, error));
+        assert(directory_requests == 1 && directory_interrupted && rows.empty());
+        assert(g_foil_native_library.groups == completed_foil);
+    }
+
+    // Parent cancellation must also interrupt a child already waiting at the end.
+    release_directory = false;
+    directory_entered = false;
+    directory_interrupted = false;
+    directory_requests = 0;
+    std::stop_source cancel_collect;
+    second_identity_page = [&] {
+        wait_for_directory();
+        cancel_collect.request_stop();
+        return true;
+    };
     rows.clear();
-    assert(!FetchScopedNativePage(foil, foil_config, {}, retro_search, rows, total, error));
-    assert(!fail_next_favorites && requests.size() == requests_before_warm_page + 1);
+    assert(!FetchScopedNativePage(foil, foil_account, cancel_collect.get_token(), first_page, rows, total, error));
+    assert(directory_requests == 1 && directory_interrupted && rows.empty());
 
-    foil_config.user = "foil-cancelled";
-    std::stop_source cancel_midpoint;
-    assert(!FetchScopedNativePage(foil, foil_config, cancel_midpoint.get_token(), first_page, rows, total, error,
-        [&](std::vector<ShopApp>, s64) { cancel_midpoint.request_stop(); }));
-    assert(cancel_midpoint.stop_requested() && !g_foil_native_library.groups);
-
-    std::stop_source cancel_to_reconnect;
-    assert(!FetchScopedNativePage(foil, foil_config, cancel_to_reconnect.get_token(), first_page, rows, total, error,
-        [&](std::vector<ShopApp>, s64) {
-            cancel_to_reconnect.request_stop();
-            assert(SupportsInitialCatalogPreview(foil, foil_config, first_page));
-            const auto requests_before_reconnect = requests.size();
-            std::vector<ShopApp> reconnected;
-            s64 reconnected_total{};
-            assert(FetchScopedNativePage(foil, foil_config, {}, first_page, reconnected, reconnected_total, error));
-            assert(reconnected_total == 2 && reconnected.size() == 1);
-            assert(requests.size() == requests_before_reconnect + 1);
-            assert(requests[requests_before_reconnect] == Category::All);
-        }));
-    assert(g_foil_native_library.Account(foil, foil_config) && !SupportsInitialCatalogPreview(foil, foil_config, first_page));
-
-    // An older enrichment must neither resurrect an invalidated snapshot nor
-    // overwrite a different Foil account built while the callback was active.
-    const auto cancel_range = [&](std::vector<ShopApp>, s64) { g_foil_native_library = {}; };
-    foil_config.user = "foil-invalidated";
+    // A refresh can invalidate the build even before its account has a cache.
+    release_directory = false;
+    directory_entered = false;
+    directory_requests = 0;
+    second_identity_page = [&] {
+        wait_for_directory();
+        {
+            std::scoped_lock lock(g_native_library_mutex);
+            ++g_foil_native_generation;
+        }
+        allow_directory();
+        return true;
+    };
     error.clear();
-    assert(!FetchScopedNativePage(foil, foil_config, {}, first_page, rows, total, error, cancel_range));
-    assert(!error.empty() && !g_foil_native_library.groups);
-    auto new_config = foil_config;
-    new_config.user = "foil-newer-account";
-    assert(!FetchScopedNativePage(foil, foil_config, {}, first_page, rows, total, error, [&](std::vector<ShopApp>, s64) {
-        std::vector<ShopApp> new_rows;
-        s64 new_total{};
-        std::string new_error;
-        assert(FetchScopedNativePage(foil, new_config, {}, first_page, new_rows, new_total, new_error));
-        assert(new_total == 2 && new_rows.size() == 1);
-    }));
-    assert(g_foil_native_library.Account(foil, new_config));
+    rows.clear();
+    assert(!FetchScopedNativePage(foil, foil_account, {}, first_page, rows, total, error));
+    assert(directory_requests == 1 && rows.empty() && !error.empty());
+    assert(g_foil_native_library.Account(foil, foil_config));
 }
