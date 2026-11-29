@@ -79,6 +79,8 @@ private:
     void ConnectTo(const sphaira::ownfoil::Config& config);
     void OpenCatalog(const sphaira::ownfoil::api::ConnectResult& connection, const sphaira::ownfoil::Config& config, std::vector<sphaira::ownfoil::api::ShopApp>& apps, s64 total);
     void FinishCatalog(std::vector<sphaira::ownfoil::api::ShopApp>& apps, s64 total, const std::string& error);
+    void FinishCatalogNames(const sphaira::ownfoil::api::CatalogQuery& opening,
+        std::vector<sphaira::ownfoil::api::ShopApp>& apps, s64 total, const std::string& error);
     void ShowOptions();
     // the left panel Y brings up: which slice of the shop to show.
     void ShowCategories();
@@ -122,7 +124,7 @@ private:
     void ActivateSidebar();
     void FocusToolbar(size_t index = 0);
     void ActivateToolbar();
-    void UpdatePreview(bool immediate = false);
+    void UpdatePreview(bool immediate = false, bool navigating = false);
     void RetirePreview();
     auto FindAction(Button button) const -> std::optional<Action>;
     void RestoreAction(Button button, std::optional<Action>& prev);
@@ -157,6 +159,9 @@ private:
     // and B cancels it through m_connect_stop.
     bool m_connecting{};
     bool m_catalog_preparing{};
+    bool m_catalog_enriching{};
+    bool m_reload_catalog_page{};
+    bool m_native_foil_catalog{};
     std::string m_connecting_name{};
     std::stop_source m_connect_stop{};
     std::unique_ptr<utils::Async> m_connect_async{};
@@ -180,7 +185,7 @@ private:
     std::string m_fetch_error{};
     std::vector<Entry> m_entries{};
     std::array<std::unique_ptr<utils::Async>, 2> m_artwork_workers{};
-    std::array<std::unique_ptr<utils::Async>, 2> m_cover_workers{};
+    std::array<std::unique_ptr<utils::Async>, 3> m_cover_workers{};
     std::vector<std::string> m_platform_choices{"Nintendo Switch"};
     sphaira::ownfoil::api::CatalogStatus m_catalog_status{};
     s64 m_entry_index{};
@@ -194,6 +199,7 @@ private:
     std::stop_source m_page_stop{};
     bool m_loading{};
     bool m_refresh_requested{};
+    shop::PageTarget m_loading_target{};
     // the one request that arrived mid-fetch; only the newest is worth keeping,
     // since each builds its query when it is finally issued.
     std::optional<shop::PageTarget> m_pending_page{};

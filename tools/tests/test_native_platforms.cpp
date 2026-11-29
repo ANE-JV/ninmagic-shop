@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <stop_token>
@@ -16,19 +17,35 @@ using s64 = std::int64_t;
 using sphaira::ownfoil::Backend;
 using sphaira::ownfoil::Config;
 
+struct ShopImage {
+    std::string url{};
+    bool local{};
+};
+
 struct ShopApp {
     std::string app_id, platform, name;
     bool platform_learned{};
+    std::string title_id{}, artwork_id{}, publisher{};
+    ShopImage icon{}, banner{};
 };
+
+using NativeCatalogReady = std::function<void(std::vector<ShopApp> apps, s64 total)>;
 
 std::vector<ShopApp> catalog;
 std::vector<Category> requests;
 std::vector<index::File> directory_metadata;
 std::vector<index::Artwork> public_catalog;
+std::vector<std::pair<s64, size_t>> indexed_pages;
 size_t directory_requests{};
 size_t preview_requests{};
 bool incomplete_response{};
 bool stale_card_platform{};
+bool fail_next_favorites{};
+
+void log_write(const char* format, long long page, size_t count) {
+    assert(std::string_view(format) == "[OWNFOIL] showing indexed page %lld (%zu games)\n");
+    indexed_pages.emplace_back(page, count);
+}
 
 // The transport helper is outside this host fixture. This mock distinguishes
 // the exact allowed origin from the other endpoints passed by the caller.
@@ -36,10 +53,18 @@ bool IsSameOrigin(const std::string& base, const std::string& target) {
     return base == target;
 }
 
+bool IsSafeAddress(const std::string& url) {
+    return url.starts_with("http://") || url.starts_with("https://");
+}
+
 bool FetchNativePage(const std::string& server, const Config&, std::stop_token, const CatalogQuery& query,
     std::vector<ShopApp>& rows, s64& total, std::string&, bool identities_only = false) {
     requests.push_back(query.category);
     if (query.category == Category::Favorites) {
+        if (fail_next_favorites) {
+            fail_next_favorites = false;
+            return false;
+        }
         // A server is free to reorder an IN query. The client must restore the display order.
         for (auto id = query.app_ids.rbegin(); id != query.app_ids.rend(); ++id) {
             for (const auto& game : catalog) {
@@ -109,7 +134,7 @@ int main() {
     const auto fetch = [&] {
         rows.clear();
         requests.clear();
-        return FetchScopedNativePage("test-shop", config, {}, query, rows, total, error);
+        return FetchScopedNativePage("mock://test-shop/", config, {}, query, rows, total, error);
     };
     assert(fetch() && total == 30 && rows.size() == 10 && requests.size() == 2);
     query.category = Category::Search;
@@ -134,7 +159,7 @@ int main() {
     std::stop_source stopped;
     stopped.request_stop();
     requests.clear();
-    assert(!FetchScopedNativePage("test-shop", config, stopped.get_token(), query, rows, total, error));
+    assert(!FetchScopedNativePage("mock://test-shop/", config, stopped.get_token(), query, rows, total, error));
     assert(requests.empty());
 
     namespace index = sphaira::ownfoil::index;
@@ -210,11 +235,12 @@ int main() {
     query.page_size = 10;
     query.page = 101;
     query.platform = "Game Boy Advance";
-    assert(fetch_nero() && total == 1003 && rows.size() == 3 && requests.size() == 1);
+    assert(fetch_nero() && total == 1003 && rows.size() == 3 && requests.empty());
     assert(rows.front().app_id == "0515800003E90000" && rows.front().platform == "Game Boy Advance");
+    assert(indexed_pages.back().first == 101 && indexed_pages.back().second == 3);
     query.page = 1;
     query.platform = "Neo Geo";
-    assert(fetch_nero() && total == 1 && rows.size() == 1 && rows.front().platform == "Neo Geo" && requests.size() == 1);
+    assert(fetch_nero() && total == 1 && rows.size() == 1 && rows.front().platform == "Neo Geo" && requests.empty());
     query.category = Category::Search;
     query.search = "Sample";
     query.platform = "Game Boy Advance";
@@ -340,12 +366,23 @@ int main() {
     Config foil_config;
     foil_config.user = "foil-preview";
     g_native_library = {};
+    g_foil_native_library = {};
     assert(!SupportsInitialCatalogPreview("https://tienda.magica.synology.me/", foil_config, first_page));
     assert(!SupportsInitialCatalogPreview("http://foil.magica.synology.me/", foil_config, first_page));
     assert(!SupportsInitialCatalogPreview("https://foil.magica.synology.me.other.invalid/", foil_config, first_page));
     foil_config.backend = Backend::LegacyHtml;
     assert(!SupportsInitialCatalogPreview(foil, foil_config, first_page));
+    assert(!UsesNativeCatalogCards(foil, foil_config));
     foil_config.backend = Backend::Native;
+    assert(UsesNativeFoilCatalog(foil, foil_config));
+    assert(UsesNativeCatalogCards("http://192.168.1.9:8465/", foil_config));
+    assert(!UsesNativeCatalogCards("file:///catalog", foil_config));
+    foil_config.json_index = true;
+    assert(!UsesNativeFoilCatalog(foil, foil_config));
+    foil_config.json_index = false;
+    foil_config.direct_catalog = "catalog.json";
+    assert(!UsesNativeFoilCatalog(foil, foil_config));
+    foil_config.direct_catalog.clear();
     catalog = {{"0100000000001000", "Nintendo Switch", "Real title"},
         {"0100000000002000", "Nintendo Switch", "Unrecognized"},
         {"0100C34019218000", "Nintendo Switch", "Arcade Archives BARADUKE", true},
@@ -354,7 +391,7 @@ int main() {
     assert(SupportsInitialCatalogPreview(foil, foil_config, first_page));
     assert(FetchInitialCatalogPreview(foil, foil_config, {}, first_page, rows));
     assert(preview_requests == 1 && requests == std::vector{Category::All});
-    assert(rows.size() == 1 && rows.front().app_id == catalog[0].app_id && !g_native_library.groups);
+    assert(rows.size() == 1 && rows.front().app_id == catalog[0].app_id && !g_foil_native_library.groups);
     assert(!FetchInitialCatalogPreview(foil, foil_config, stopped.get_token(), first_page, rows));
     assert(rows.empty() && preview_requests == 1);
 
@@ -362,4 +399,126 @@ int main() {
     assert(!SupportsInitialCatalogPreview(foil, foil_config, first_page));
     foil_config.user = "another-foil-account";
     assert(SupportsInitialCatalogPreview(foil, foil_config, first_page));
+
+    // The optional metadata supplement runs after the real index is pageable.
+    catalog = {{"0100000000001000", "Nintendo Switch", "First Switch game"},
+        {"0100000000002000", "Nintendo Switch", "Second Switch game"},
+        {"0585200000050000", "", "Unrecognized"},
+        {"0585200000010000", "", "Unrecognized"},
+        {"0585200000030000", "", "Unrecognized"},
+        {"unknown ID", "Nintendo Switch", "Invalid ID"}};
+    catalog[0].publisher = "Known publisher";
+    catalog[0].icon = {"https://foil.magica.synology.me/icons/first", true};
+    catalog[0].banner = {"https://images.example.invalid/first", false};
+    directory_metadata = {metadata_file(catalog[2].app_id, "Pok\u00e9mon Retro"),
+        metadata_file(catalog[3].app_id, "3x3 Eyes - Juuma Houkan"),
+        metadata_file(catalog[4].app_id, "7th Saga Redux, The"),
+        metadata_file("0585200000070000", "Pok\u00e9mon outside the authorized list")};
+    directory_requests = 0;
+    first_page.page_size = 1;
+    rows.clear();
+    int ready_calls{};
+    const auto read_second_page = [&](std::vector<ShopApp> apps, s64 count) {
+        ++ready_calls;
+        assert(directory_requests == 0);
+        assert(count == 2 && apps.size() == 1 && apps.front().app_id == catalog[0].app_id);
+        assert(apps.front().title_id == catalog[0].app_id && apps.front().artwork_id == catalog[0].app_id);
+        assert(apps.front().publisher == catalog[0].publisher);
+        assert(apps.front().icon.url == catalog[0].icon.url && apps.front().icon.local);
+        assert(apps.front().banner.url == catalog[0].banner.url && !apps.front().banner.local);
+        assert(g_foil_native_library.Account(foil, foil_config));
+        const auto request_count = requests.size();
+        auto second_page = first_page;
+        second_page.page = 2;
+        std::vector<ShopApp> page_rows;
+        s64 page_total{};
+        assert(FetchScopedNativePage(foil, foil_config, {}, second_page, page_rows, page_total, error));
+        assert(page_total == 2 && page_rows.size() == 1 && page_rows.front().app_id == catalog[1].app_id);
+        assert(requests.size() == request_count);
+    };
+    requests.clear();
+    assert(FetchScopedNativePage(foil, foil_config, {}, first_page, rows, total, error, read_second_page));
+    assert(ready_calls == 1 && directory_requests == 1 && total == 2 && rows.size() == 1);
+    assert(requests == std::vector{Category::All});
+    const auto parked_foil = g_foil_native_library.groups;
+    auto retro_search = first_page;
+    retro_search.category = Category::Search;
+    retro_search.platform = "Super Nintendo";
+    retro_search.search = "pokemon";
+    rows.clear();
+    assert(requests == std::vector{Category::All});
+    assert(FetchScopedNativePage(foil, foil_config, {}, retro_search, rows, total, error));
+    assert(total == 1 && rows.size() == 1 && rows.front().app_id == catalog[2].app_id);
+    assert(rows.front().name == "Pok\u00e9mon Retro" && directory_requests == 1);
+    assert(requests.size() == 2 && requests.back() == Category::Favorites);
+    constexpr auto tienda = "https://tienda.magica.synology.me/";
+    rows.clear();
+    assert(FetchScopedNativePage(tienda, config, {}, first_page, rows, total, error,
+        [&](std::vector<ShopApp>, s64) { assert(false); }));
+    assert(g_foil_native_library.groups == parked_foil && !SupportsInitialCatalogPreview(foil, foil_config, first_page));
+    assert(requests.size() == 3 && requests.back() == Category::All);
+    auto tienda_second_page = first_page;
+    tienda_second_page.page = 2;
+    rows.clear();
+    assert(FetchScopedNativePage(tienda, config, {}, tienda_second_page, rows, total, error));
+    assert(requests.size() == 3 && total == 2 && rows.size() == 1 && rows.front().app_id == catalog[1].app_id);
+
+    // Changing the same account to legacy must never reuse its indexed cards.
+    auto legacy_config = config;
+    legacy_config.legacy_html = true;
+    rows.clear();
+    assert(FetchScopedNativePage(tienda, legacy_config, {}, first_page, rows, total, error));
+    assert(requests.size() == 5 && requests[3] == Category::All && requests[4] == Category::Favorites);
+
+    // Ordinary Foil pages stay available if the detail request for search fails.
+    fail_next_favorites = true;
+    rows.clear();
+    const auto requests_before_warm_page = requests.size();
+    auto retro_page = first_page;
+    retro_page.platform = "Super Nintendo";
+    assert(FetchScopedNativePage(foil, foil_config, {}, retro_page, rows, total, error));
+    assert(total == 3 && rows.size() == 1 && rows.front().name == "Pok\u00e9mon Retro");
+    assert(requests.size() == requests_before_warm_page);
+    rows.clear();
+    assert(!FetchScopedNativePage(foil, foil_config, {}, retro_search, rows, total, error));
+    assert(!fail_next_favorites && requests.size() == requests_before_warm_page + 1);
+
+    foil_config.user = "foil-cancelled";
+    std::stop_source cancel_midpoint;
+    assert(!FetchScopedNativePage(foil, foil_config, cancel_midpoint.get_token(), first_page, rows, total, error,
+        [&](std::vector<ShopApp>, s64) { cancel_midpoint.request_stop(); }));
+    assert(cancel_midpoint.stop_requested() && !g_foil_native_library.groups);
+
+    std::stop_source cancel_to_reconnect;
+    assert(!FetchScopedNativePage(foil, foil_config, cancel_to_reconnect.get_token(), first_page, rows, total, error,
+        [&](std::vector<ShopApp>, s64) {
+            cancel_to_reconnect.request_stop();
+            assert(SupportsInitialCatalogPreview(foil, foil_config, first_page));
+            const auto requests_before_reconnect = requests.size();
+            std::vector<ShopApp> reconnected;
+            s64 reconnected_total{};
+            assert(FetchScopedNativePage(foil, foil_config, {}, first_page, reconnected, reconnected_total, error));
+            assert(reconnected_total == 2 && reconnected.size() == 1);
+            assert(requests.size() == requests_before_reconnect + 1);
+            assert(requests[requests_before_reconnect] == Category::All);
+        }));
+    assert(g_foil_native_library.Account(foil, foil_config) && !SupportsInitialCatalogPreview(foil, foil_config, first_page));
+
+    // An older enrichment must neither resurrect an invalidated snapshot nor
+    // overwrite a different Foil account built while the callback was active.
+    const auto cancel_range = [&](std::vector<ShopApp>, s64) { g_foil_native_library = {}; };
+    foil_config.user = "foil-invalidated";
+    error.clear();
+    assert(!FetchScopedNativePage(foil, foil_config, {}, first_page, rows, total, error, cancel_range));
+    assert(!error.empty() && !g_foil_native_library.groups);
+    auto new_config = foil_config;
+    new_config.user = "foil-newer-account";
+    assert(!FetchScopedNativePage(foil, foil_config, {}, first_page, rows, total, error, [&](std::vector<ShopApp>, s64) {
+        std::vector<ShopApp> new_rows;
+        s64 new_total{};
+        std::string new_error;
+        assert(FetchScopedNativePage(foil, new_config, {}, first_page, new_rows, new_total, new_error));
+        assert(new_total == 2 && new_rows.size() == 1);
+    }));
+    assert(g_foil_native_library.Account(foil, new_config));
 }

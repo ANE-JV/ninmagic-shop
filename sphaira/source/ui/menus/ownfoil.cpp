@@ -372,7 +372,7 @@ void Menu::RetirePreview() {
     m_retired_preview = std::move(m_preview);
 }
 
-void Menu::UpdatePreview(bool immediate) {
+void Menu::UpdatePreview(bool immediate, bool navigating) {
     if (m_retired_preview && m_retired_preview->PreviewWorkersFinished()) m_retired_preview.reset();
     if (m_mode != Mode::Home || m_entry_index < 0 || m_entry_index >= static_cast<s64>(m_entries.size())) return;
     const auto& selected = m_entries[m_entry_index].app;
@@ -380,7 +380,7 @@ void Menu::UpdatePreview(bool immediate) {
     if (identity != m_preview_id) {
         RetirePreview(); m_preview_id = identity; m_preview_changed_tick = armGetSystemTick();
     }
-    if (selected.directory) return;
+    if (selected.directory || (!immediate && navigating)) return;
     if (!m_preview && (immediate || (!m_retired_preview && armTicksToNs(armGetSystemTick() - m_preview_changed_tick) >= 160000000ULL)))
         m_preview = std::make_shared<TitleMenu>(m_config, m_base_url, MakeTitlePage(selected), TitleMenu::Mode::Preview);
     if (!immediate && m_preview) m_preview->PollPreview();
@@ -441,6 +441,9 @@ bool Menu::MoveAcrossPage(Controller* controller, TouchInfo* touch) {
 }
 
 void Menu::Update(Controller* controller, TouchInfo* touch) {
+    if (m_mode == Mode::Home && m_reload_catalog_page && !m_detail_focus && !m_loading && !m_pending_page) {
+        LoadPage(m_page, m_entry_index);
+    }
     if (m_mode == Mode::Home && !m_catalog_preparing && !m_loading && m_pending_page && (!m_loader || m_loader->HasFinished())) {
         const auto next = *m_pending_page;
         m_pending_page.reset();
@@ -544,7 +547,7 @@ void Menu::Update(Controller* controller, TouchInfo* touch) {
                 else { m_entry_index = index; m_sidebar_focus = false; m_detail_focus = false; }
             });
         }
-        UpdatePreview();
+        UpdatePreview(false, controller->GotHeld(Button::ANY_DIRECTION));
         return;
     }
     if (m_mode != Mode::ServerList || m_connecting) {
@@ -676,10 +679,17 @@ void Menu::DrawHome(NVGcontext* vg, Theme* theme) {
     state.page = m_fetch_error.empty() ? "Página " + std::to_string(m_page + 1) + " / " + std::to_string(GetPageMax()) + " · ZL / ZR" : "No se pudo cargar · − Opciones para reintentar";
     const auto& catalog_status = m_catalog_status;
     if (catalog_status.partial && m_fetch_error.empty()) state.page += " · Parcial: " + std::to_string(catalog_status.unresolved_folders) + " carpetas sin identificar";
+    if (m_catalog_enriching && m_fetch_error.empty()) state.page += " · Completando nombres…";
     if (m_catalog_preparing) state.page = "Completando catálogo…";
     state.loading = m_loading || m_catalog_preparing;
     state.empty_text = !m_fetch_error.empty() ? "No se pudo cargar esta selección" : m_search.empty() ? "No hay juegos en esta selección" : "No hay resultados para esta búsqueda";
     int budget = 2;
+    if (m_entry_index >= 0 && m_entry_index < static_cast<s64>(m_entries.size())) {
+        auto& selected = m_entries[m_entry_index];
+        if (!selected.app.directory) {
+            GetImage(selected, selected.app.icon.url.empty() && !selected.app.banner.url.empty(), budget);
+        }
+    }
     m_list->Draw(vg, theme, m_entries.size(), [this, &state, &budget](NVGcontext*, Theme*, const Vec4& bounds, s64 index) {
         auto& entry = m_entries[index];
         const auto favorite_id = entry.app.type == sphaira::ownfoil::api::AppType::Base ? entry.app.app_id : entry.app.title_id;
@@ -744,9 +754,10 @@ auto Menu::GetImage(Entry& entry, bool banner, int& budget) -> int {
     const auto handle = image.texture ? image.texture->handle : 0;
     if (image.state != ImageState::None || budget <= 0) return handle;
 
-    const auto slot = std::find_if(m_cover_workers.begin(), m_cover_workers.end(),
+    const auto end = m_native_foil_catalog ? m_cover_workers.end() : m_cover_workers.begin() + 2;
+    const auto slot = std::find_if(m_cover_workers.begin(), end,
         [](const auto& worker) { return !worker || worker->HasFinished(); });
-    if (slot == m_cover_workers.end()) return handle;
+    if (slot == end) return handle;
 
     const auto token = m_page_stop.get_token();
     const auto index = static_cast<size_t>(&entry - m_entries.data());
@@ -790,8 +801,10 @@ void Menu::ShowServerProfiles() {
     m_did_initial_setup = true;
     m_connect_stop.request_stop();
     m_connecting = false;
-    if (m_catalog_preparing) {
+    m_reload_catalog_page = false;
+    if (m_catalog_preparing || m_catalog_enriching) {
         m_catalog_preparing = false;
+        m_catalog_enriching = false;
         m_pending_page.reset();
         m_refresh_requested = false;
         // The stopped worker may still be inside curl. Leave it owned by the
@@ -1068,6 +1081,7 @@ void Menu::ConnectTo(const sphaira::ownfoil::Config& config) {
         connected_config.legacy_headers = connect_result.legacy_headers;
         bool saved_changed{};
         bool has_initial_page{};
+        bool has_indexed_page{};
         std::vector<sphaira::ownfoil::api::ShopApp> fetched;
         std::string fetch_error;
         s64 total{};
@@ -1128,16 +1142,34 @@ void Menu::ConnectTo(const sphaira::ownfoil::Config& config) {
                             token
                         }, false);
                     }
-                    const auto ok = FetchApps(base_url, connected_config, token, page_query, fetched, total, fetch_error);
-                    if (has_initial_page && !ok && fetch_error.empty()) fetch_error = "No se pudo completar el catálogo.";
+                    const auto on_indexed = [&](std::vector<ShopApp> apps, s64 indexed_total) {
+                        has_indexed_page = true;
+                        evman::push(evman::CallbackEventData{
+                            [this, saved_changed, has_initial_page, connection = connect_result, config = connected_config,
+                                indexed_total, apps = std::move(apps)]() mutable {
+                                m_catalog_enriching = true;
+                                if (has_initial_page) {
+                                    FinishCatalog(apps, indexed_total, {});
+                                } else {
+                                    if (saved_changed) ReloadSaved();
+                                    OpenCatalog(connection, config, apps, indexed_total);
+                                    log_write("[OWNFOIL] catalog ready for browsing\n");
+                                }
+                            },
+                            token
+                        }, false);
+                    };
+                    const auto ok = FetchApps(base_url, connected_config, token, page_query, fetched, total, fetch_error, on_indexed);
+                    if ((has_initial_page || has_indexed_page) && !ok && fetch_error.empty()) fetch_error = "No se pudo completar el catálogo.";
                 }
             }
         }
 
-        if (has_initial_page) {
+        if (has_initial_page || has_indexed_page) {
             evman::push(evman::CallbackEventData{
-                [this, total, apps = std::move(fetched), error = std::move(fetch_error)]() mutable {
-                    FinishCatalog(apps, total, error);
+                [this, query, has_indexed_page, total, apps = std::move(fetched), error = std::move(fetch_error)]() mutable {
+                    if (has_indexed_page) FinishCatalogNames(query, apps, total, error);
+                    else FinishCatalog(apps, total, error);
                 },
                 token
             }, false);
@@ -1189,6 +1221,7 @@ void Menu::OpenCatalog(const sphaira::ownfoil::api::ConnectResult& connection, c
     m_connecting = false;
     m_config = config;
     m_base_url = connection.base_url;
+    m_native_foil_catalog = sphaira::ownfoil::api::UsesNativeFoilCatalog(m_base_url, m_config);
     m_directory_stack.clear();
     m_folder_names.clear();
     m_pending_page.reset();
@@ -1215,7 +1248,14 @@ void Menu::FinishCatalog(std::vector<sphaira::ownfoil::api::ShopApp>& apps, s64 
         App::Notify(m_config.name + ": " + error);
         return;
     }
-    log_write("[OWNFOIL] complete catalog ready\n");
+    log_write(m_catalog_enriching ? "[OWNFOIL] catalog ready for browsing\n" : "[OWNFOIL] complete catalog ready\n");
+    if (m_detail_focus) {
+        m_total = total;
+        UpdateCatalogSummary();
+        SetCatalogTitle();
+        m_reload_catalog_page = true;
+        return;
+    }
     if (m_pending_page) {
         // A search or console change made while indexing supersedes this page.
         UpdateCatalogSummary();
@@ -1229,6 +1269,33 @@ void Menu::FinishCatalog(std::vector<sphaira::ownfoil::api::ShopApp>& apps, s64 
         if (selected != apps.end()) focus = selected - apps.begin();
     }
     ApplyPage(0, apps, total, focus);
+}
+
+void Menu::FinishCatalogNames(const sphaira::ownfoil::api::CatalogQuery& opening,
+    std::vector<sphaira::ownfoil::api::ShopApp>& apps, s64 total, const std::string& error) {
+    m_catalog_enriching = false;
+    if (!error.empty()) {
+        App::Notify(m_config.name + ": " + error);
+        return;
+    }
+    UpdateCatalogSummary();
+    if (m_detail_focus) {
+        // Rebuilding the grid would remove the active install/queue button.
+        m_reload_catalog_page = true;
+        return;
+    }
+    if (m_pending_page) return;
+    if (m_loading) {
+        m_pending_page = m_loading_target;
+        return;
+    }
+    const auto current = BuildQuery(m_page);
+    if (current.page == opening.page && current.page_size == opening.page_size && current.SameSelection(opening)) {
+        FinishCatalog(apps, total, {});
+    } else {
+        log_write("[OWNFOIL] complete catalog ready\n");
+        LoadPage(m_page, m_entry_index);
+    }
 }
 
 auto Menu::GetPageMax() -> s64 {
@@ -1337,6 +1404,7 @@ void Menu::LoadPage(s64 page, s64 focus) {
         m_pending_page = shop::PageTarget{page, focus};
         return;
     }
+    m_reload_catalog_page = false;
 
     if (m_refresh_requested) {
         sphaira::ownfoil::api::InvalidateCatalog(m_base_url, m_config);
@@ -1352,6 +1420,7 @@ void Menu::LoadPage(s64 page, s64 focus) {
     const auto token = m_page_stop.get_token();
 
     m_loading = true;
+    m_loading_target = {page, focus};
     m_fetch_error.clear();
 
     // owned by the menu rather than fired and forgotten: ~Async joins, and a

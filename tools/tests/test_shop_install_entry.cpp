@@ -64,7 +64,8 @@ struct Page { bool dlc{}, directory{}; std::string app_id, name; Download downlo
 Page MakeTitlePage(const Page& p) { return p; }
 // The clock does not advance. A fresh selection therefore exercises the actual
 // zero-wait path without waiting out a debounce timer in the test.
-u64 armGetSystemTick() { return 10; }
+static u64 test_tick = 10;
+u64 armGetSystemTick() { return test_tick; }
 u64 armTicksToNs(u64 ticks) { return ticks; }
 
 struct TitleMenu : std::enable_shared_from_this<TitleMenu> {
@@ -141,7 +142,7 @@ struct Menu {
     std::shared_ptr<TitleMenu> m_preview, m_retired_preview;
     void EnterDirectory(const Page&) { assert(false); }
     void RetirePreview() { m_retired_preview = std::move(m_preview); }
-    void UpdatePreview(bool immediate = false);
+    void UpdatePreview(bool immediate = false, bool navigating = false);
     void OpenSelected();
 };
 
@@ -236,5 +237,13 @@ int main() {
     assert(FormatInstallVersion({true, {"base", "nsp"}}) == "Base");
     CheckSlowServer(false);
     CheckSlowServer(true);
+    Menu scrolling;
+    scrolling.m_entries.push_back({{false, false, "0100123456780000", "Demo game", {}}});
+    scrolling.UpdatePreview(false, true);
+    test_tick += 200000000;
+    scrolling.UpdatePreview(false, true);
+    assert(!scrolling.m_preview);
+    scrolling.UpdatePreview();
+    assert(scrolling.m_preview);
     std::cout << "Slow provider: selection opens immediately, A/touch opens review once packages are ready\n";
 }
