@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "app": "NinMagic Shop",
-  "version": "0.1.22",
-  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/1936b86eccd6259431d777f2e9fe0e33c5271917/releases/0.1.22/NinMagic-Shop.nro",
-  "bytes": 4826690,
-  "sha256": "79ca88085db80f1ccf2dddde4733105007119736c96cfb172881e603aa6a426c",
-  "notes": "Foil Mágica muestra los primeros juegos mientras termina de cargar el catálogo y las consolas retro en segundo plano."
+  "version": "0.1.24",
+  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/7fc3616b7dde0fd441d18c9870a579c4c9eaf027/releases/0.1.24/NinMagic-Shop.nro",
+  "bytes": 4830786,
+  "sha256": "6c224bc6099c77daf108dfee9b1326831fc532e62ba51a6079412113bbeccf93",
+  "notes": "Foil Mágica muestra juegos antes de terminar de cargar el catálogo. La vista Todos los juegos de Ownfoil pasa de página desde la memoria y da prioridad a la carátula seleccionada."
 }
