@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "app": "NinMagic Shop",
-  "version": "0.1.26",
-  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/696944b6c2acdd05f1b75721409f636721211ca4/releases/0.1.26/NinMagic-Shop.nro",
+  "version": "0.1.27",
+  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/e6a625fcb14d293b9aa1a6533abc45ecfaea0aac/releases/0.1.27/NinMagic-Shop.nro",
   "bytes": 4830786,
-  "sha256": "5cd661015ff2280c913b6fb4038d1b614282e6a72cbc8e18f237cde7313d6ea1",
-  "notes": "Foil Mágica abre con el catálogo completo y sus consolas. La vista Todos los juegos pagina desde memoria y reutiliza hasta 48 carátulas recientes al volver de página."
+  "sha256": "19574a4514166b8d72d43fdc40caaaa16ac45f118cc26aa5a86745940cdfd21b",
+  "notes": "Corrige la sección Nintendo Switch vacía al abrir NeroMagic."
 }
