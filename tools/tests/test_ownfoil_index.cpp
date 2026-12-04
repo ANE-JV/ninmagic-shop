@@ -67,6 +67,19 @@ static void CheckMessageOfTheDay() {
     const auto prefix = std::string(4095, 'a');
     const auto oversized = "{\"files\":[],\"success\":\"" + prefix + "ó restante\"}";
     assert(parse(oversized) && message == prefix);
+
+    assert(LegacyMessageOfTheDay("%C2%A1Bienvenido%21%0AJuegos%20cl%C3%A1sicos%20%F0%9F%8E%AE")
+        == "¡Bienvenido!\nJuegos clásicos 🎮");
+    assert(LegacyMessageOfTheDay("Una%00%1B%20l%C3%ADnea%7F") == "Una línea");
+    assert(LegacyMessageOfTheDay("%20%0D%0A%09").empty());
+    assert(LegacyMessageOfTheDay("").empty());
+    for (const auto invalid : {"No%20fin%", "%GG", "%C0%AF", "%ED%A0%80", "%F4%90%80%80", "%E2%82", "%80", "salto\nno codificado"}) {
+        assert(LegacyMessageOfTheDay(invalid).empty());
+    }
+    const auto full = std::string(4094, 'a') + "%C3%B3";
+    assert(LegacyMessageOfTheDay(full) == std::string(4094, 'a') + "ó");
+    assert(LegacyMessageOfTheDay(full + "b").empty());
+    assert(LegacyMessageOfTheDay(std::string(12289, 'a')).empty());
 }
 
 int main(int argc, char** argv) {

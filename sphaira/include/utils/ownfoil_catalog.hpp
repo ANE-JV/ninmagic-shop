@@ -102,6 +102,52 @@ inline bool IsNinMagicArtwork(std::string_view artwork_provider) {
     return artwork_provider == "https://ninmagic.com/juegos" || artwork_provider == "https://www.ninmagic.com/juegos";
 }
 
+inline auto LibretroBoxartMirror(std::string_view url) -> std::string {
+    constexpr std::string_view source = "https://thumbnails.libretro.com/";
+    constexpr std::string_view boxarts = "Named_Boxarts/";
+    constexpr std::string_view url_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~!$&'()+,;=@";
+    if (!url.starts_with(source)) return {};
+    url.remove_prefix(source.size());
+    const auto slash = url.find('/');
+    if (slash == url.npos) return {};
+    const auto system = url.substr(0, slash);
+    auto filename = url.substr(slash + 1);
+    if (!filename.starts_with(boxarts)) return {};
+    filename.remove_prefix(boxarts.size());
+    if (filename.size() <= 4 || !filename.ends_with(".png")) return {};
+
+    const auto decode_segment = [url_chars](std::string_view segment) -> std::string {
+        std::string decoded;
+        for (size_t i = 0; i < segment.size(); ++i) {
+            const auto c = segment[i];
+            if (c != '%') {
+                if (url_chars.find(c) == url_chars.npos) return {};
+                decoded += c;
+                continue;
+            }
+            if (i + 2 >= segment.size()) return {};
+            const auto high = HexDigit(segment[i + 1]);
+            const auto low = HexDigit(segment[i + 2]);
+            if (high < 0 || low < 0) return {};
+            const auto byte = high * 16 + low;
+            if (byte < 32 || byte == 127 || std::string_view{"/\\%?#"}.find(static_cast<char>(byte)) != std::string_view::npos)
+                return {};
+            decoded += static_cast<char>(byte);
+            i += 2;
+        }
+        if (decoded == "." || decoded == "..") return {};
+        return decoded;
+    };
+    auto repository = decode_segment(system);
+    constexpr std::string_view repository_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._ ";
+    if (repository.empty() || repository.find_first_not_of(repository_chars) != repository.npos || decode_segment(filename).empty())
+        return {};
+    std::replace(repository.begin(), repository.end(), ' ', '_');
+
+    // Libretro keeps the same boxart filenames in its per-system repositories.
+    return "https://raw.githubusercontent.com/libretro-thumbnails/" + repository + "/master/" + std::string{boxarts} + std::string{filename};
+}
+
 template<class Rows, class Eligible>
 inline auto ApplyVerifiedRetroSeries(Rows& files, std::string_view artwork_provider, Eligible eligible,
     ConfirmedRetroSeries verified = {}) -> ConfirmedRetroSeries {

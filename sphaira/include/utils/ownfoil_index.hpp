@@ -78,13 +78,18 @@ inline auto MetadataText(yyjson_val* field, size_t byte_limit) -> std::string {
     }
     return std::string(data, size);
 }
-inline auto MessageOfTheDay(yyjson_val* field) -> std::string {
-    auto text = MetadataText(field, 4096);
+inline constexpr size_t MaxMessageOfTheDayBytes = 4096;
+
+inline auto CleanMessageOfTheDay(std::string text) -> std::string {
     std::erase_if(text, [](unsigned char c) {
         return (c < 32 && c != '\t' && c != '\n' && c != '\r') || c == 127;
     });
     if (text.find_first_not_of(" \t\n\r") == std::string::npos) text.clear();
     return text;
+}
+
+inline auto MessageOfTheDay(yyjson_val* field) -> std::string {
+    return CleanMessageOfTheDay(MetadataText(field, MaxMessageOfTheDayBytes));
 }
 inline auto Genre(yyjson_val* record) -> std::string {
     for (const auto key : {"genre", "category", "genres"}) {
@@ -185,6 +190,55 @@ inline auto HexDigit(char c) -> int {
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
     return -1;
 }
+inline auto LegacyMessageOfTheDay(std::string_view encoded) -> std::string {
+    if (encoded.size() > 3 * MaxMessageOfTheDayBytes) return {};
+    std::string text;
+    text.reserve(std::min(encoded.size(), MaxMessageOfTheDayBytes));
+    for (size_t i = 0; i < encoded.size();) {
+        auto byte = static_cast<unsigned char>(encoded[i++]);
+        if (byte == '%') {
+            if (encoded.size() - i < 2) return {};
+            const auto high = HexDigit(encoded[i]);
+            const auto low = HexDigit(encoded[i + 1]);
+            if (high < 0 || low < 0) return {};
+            byte = static_cast<unsigned char>(high * 16 + low);
+            i += 2;
+        } else if (byte <= ' ' || byte >= 127) {
+            return {};
+        }
+        if (text.size() == MaxMessageOfTheDayBytes) return {};
+        text += static_cast<char>(byte);
+    }
+
+    // Reject invalid UTF-8 before sending server text to the renderer.
+    int continuations{};
+    unsigned char low = 0x80, high = 0xbf;
+    for (unsigned char byte : text) {
+        if (continuations) {
+            if (byte < low || byte > high) return {};
+            --continuations;
+            low = 0x80;
+            high = 0xbf;
+        } else if (byte >= 0x80) {
+            if (byte >= 0xc2 && byte <= 0xdf) {
+                continuations = 1;
+            } else if (byte >= 0xe0 && byte <= 0xef) {
+                continuations = 2;
+                if (byte == 0xe0) low = 0xa0;
+                if (byte == 0xed) high = 0x9f;
+            } else if (byte >= 0xf0 && byte <= 0xf4) {
+                continuations = 3;
+                if (byte == 0xf0) low = 0x90;
+                if (byte == 0xf4) high = 0x8f;
+            } else {
+                return {};
+            }
+        }
+    }
+    if (continuations) return {};
+    return CleanMessageOfTheDay(std::move(text));
+}
+
 inline auto Decode(std::string_view text) -> std::string {
     std::string out;
     for (size_t i = 0; i < text.size(); ++i) {

@@ -107,7 +107,8 @@ auto FetchApps(const std::string& base_url, const Config& config, std::stop_toke
 
 // Available labels in the already-loaded JSON/HTML directory; no network request.
 // Public metadata only: never sends the Ownfoil account or a session cookie.
-auto LookupPublicArtwork(const std::string& provider, const std::string& id, std::stop_token token, ShopApp& out) -> bool;
+auto LookupPublicArtwork(const std::string& base_url, const std::string& provider, const std::string& id,
+    std::stop_token token, ShopApp& out) -> bool;
 // Selected-card metadata only. Public requests carry a title ID, never profile credentials.
 auto LookupGamePresentation(const Config& config, const ShopApp& card, std::stop_token token, ShopApp& out) -> bool;
 auto FallbackArtworkUrl(const std::string& id, bool banner) -> std::string;

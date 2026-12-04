@@ -155,7 +155,40 @@ static void TestNesLibrary() {
     for (auto row : mario) assert(catalog.PlatformOf(files[row]) == "NES" && files[row].name.starts_with("Mario "));
 }
 
+static void TestLibretroBoxartMirror() {
+    using sphaira::ownfoil::index::LibretroBoxartMirror;
+    assert(LibretroBoxartMirror(
+        "https://thumbnails.libretro.com/Nintendo%20-%20Nintendo%20Entertainment%20System/Named_Boxarts/1942%20%28Japan%2C%20USA%29.png")
+        == "https://raw.githubusercontent.com/libretro-thumbnails/Nintendo_-_Nintendo_Entertainment_System/master/Named_Boxarts/1942%20%28Japan%2C%20USA%29.png");
+    assert(LibretroBoxartMirror(
+        "https://thumbnails.libretro.com/Game%20Boy/Named_Boxarts/Pok%C3%A9mon%20%26%20Link%27s.png")
+        == "https://raw.githubusercontent.com/libretro-thumbnails/Game_Boy/master/Named_Boxarts/Pok%C3%A9mon%20%26%20Link%27s.png");
+
+    for (const std::string_view url : {
+        "http://thumbnails.libretro.com/NES/Named_Boxarts/a.png",
+        "https://thumbnails.libretro.com.evil.example/NES/Named_Boxarts/a.png",
+        "https://thumbnails.libretro.com@evil.example/NES/Named_Boxarts/a.png",
+        "https://thumbnails.libretro.com:443/NES/Named_Boxarts/a.png",
+        "https://thumbnails.libretro.com//Named_Boxarts/a.png",
+        "https://thumbnails.libretro.com/../Named_Boxarts/a.png",
+        "https://thumbnails.libretro.com/%2e%2e/Named_Boxarts/a.png",
+        "https://thumbnails.libretro.com/NES%2fother/Named_Boxarts/a.png",
+        "https://thumbnails.libretro.com/NES/Named_Snaps/a.png",
+        "https://thumbnails.libretro.com/NES/Named_Boxarts/dir/a.png",
+        "https://thumbnails.libretro.com/NES/Named_Boxarts/..%2fa.png",
+        "https://thumbnails.libretro.com/NES/Named_Boxarts/..%5ca.png",
+        "https://thumbnails.libretro.com/NES/Named_Boxarts/..%252fa.png",
+        "https://thumbnails.libretro.com/NES/Named_Boxarts/a%00.png",
+        "https://thumbnails.libretro.com/NES/Named_Boxarts/a%F.png",
+        "https://thumbnails.libretro.com/NES/Named_Boxarts/.png",
+        "https://thumbnails.libretro.com/NES/Named_Boxarts/a.jpg",
+        "https://thumbnails.libretro.com/NES/Named_Boxarts/a.png?query",
+        "https://thumbnails.libretro.com/NES/Named_Boxarts/a.png#fragment",
+    }) assert(LibretroBoxartMirror(url).empty());
+}
+
 int main(int argc, char** argv) {
+    TestLibretroBoxartMirror();
     TestPlatformSearch();
     TestDirectoryNames();
     TestNesLibrary();

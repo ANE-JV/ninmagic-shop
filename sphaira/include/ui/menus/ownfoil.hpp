@@ -156,7 +156,7 @@ private:
     // no dialog for a connect: the list's place shows what is being connected to,
     // and B cancels it through m_connect_stop.
     bool m_connecting{};
-    bool m_native_foil_catalog{};
+    bool m_use_all_cover_workers{};
     std::string m_connecting_name{};
     std::stop_source m_connect_stop{};
     std::unique_ptr<utils::Async> m_connect_async{};

@@ -373,10 +373,10 @@ auto FetchNeroMagicGraphqlArtwork(const std::string& root, const std::string& co
     std::vector<index::Artwork>& out, const ConnectionDiagnostic* diagnostic) -> bool {
     const auto url = ResolveUrl(root, "api/graphql");
     if (!IsSameOrigin(root, url)) return false;
-    constexpr size_t page_size = 500;
+    constexpr size_t page_size = 1000;
     constexpr size_t max_records = 100000;
     constexpr size_t max_page_bytes = 4 * 1024 * 1024;
-    constexpr auto query = "query($page:Int!){apps(owned:true,appType:[BASE],groupByAppId:true,page:$page,pageSize:500)"
+    constexpr auto query = "query($page:Int!){apps(owned:true,appType:[BASE],groupByAppId:true,page:$page,pageSize:1000)"
         "{total items{appId titledb{name publisher category intro iconUrl bannerUrl} title{name}}}}";
     std::vector<index::Artwork> records;
     std::unordered_set<std::string> seen;
@@ -509,38 +509,41 @@ auto FetchWebArtwork(const std::string& directory, const Config& config, std::st
         cookie = cookie_header->second.substr(0, cookie_header->second.find(';'));
         return !cookie.empty() && cookie.find_first_of("\r\n") == cookie.npos;
     };
-    // Reauthenticate once, skipping the expected initial redirect when this
-    // endpoint required a web session on its previous successful request.
-    if (warm && saved.cookie && can_login && !login_session()) return false;
-    auto result = request(cookie, warm);
-    if (token.stop_requested()) return false;
-    if (can_login && cookie.empty() && result.code == 302) {
-        if (!login_session()) return false;
-        result = request(cookie, warm);
-    }
     auto parsed = std::make_shared<ArtworkSnapshot>();
-    bool hit{};
-    bool from_graphql{};
-    if (warm) {
-        if (token.stop_requested() || result.code == 401 || result.code == 403 || result.code == 302) return false;
-        const auto mime = index::Lower(HeaderValue(result.header, "Content-Type"));
-        // A login HTML page cannot release cached metadata from the SD card.
-        const bool metadata_access = result.success && result.code == 200 && mime.find("json") != mime.npos;
-        hit = metadata_access && Cacheable(result.header) && Validators(result.header) == saved.validators
-            && snapshot::Load(candidate, saved, token, Digest, parsed->records);
-        if (diagnostic) diagnostic->Event(hit ? "metadata_snapshot=hit" : "metadata_snapshot=refresh");
-        if (!hit && !token.stop_requested()) result = request(cookie, false);
-    }
+    // NeroMagic serves this metadata directly through GraphQL. Try its
+    // authenticated API before waiting for the classic titles route.
+    const bool from_graphql = can_login && IsSameOrigin("https://neromagic.switchip.es/", root)
+        && IsSameOrigin(root, directory) && login_session()
+        && FetchNeroMagicGraphqlArtwork(root, cookie, token, parsed->records, diagnostic);
     if (token.stop_requested()) return false;
-    if (!hit) {
-        const bool legacy_ok = result.success && result.code == 200 && result.data.size() <= LIMIT
-            && index::ParseArtwork(reinterpret_cast<const char*>(result.data.data()), result.data.size(), parsed->records);
-        if ((!legacy_ok || parsed->records.empty()) && can_login
-            && IsSameOrigin("https://neromagic.switchip.es/", root) && IsSameOrigin(root, directory)
-            && result.code != 401 && result.code != 403 && result.code != 302 && (!cookie.empty() || login_session())) {
-            from_graphql = FetchNeroMagicGraphqlArtwork(root, cookie, token, parsed->records, diagnostic);
+
+    curl::ApiResult result;
+    bool hit{};
+    if (!from_graphql) {
+        // Skip the expected first redirect if an earlier read required a web
+        // session, reusing the current cookie when one was already obtained.
+        if (warm && saved.cookie && can_login && cookie.empty() && !login_session()) return false;
+        result = request(cookie, warm);
+        if (token.stop_requested()) return false;
+        if (can_login && cookie.empty() && result.code == 302) {
+            if (!login_session()) return false;
+            result = request(cookie, warm);
         }
-        if (!legacy_ok && !from_graphql) return false;
+        if (warm) {
+            if (token.stop_requested() || result.code == 401 || result.code == 403 || result.code == 302) return false;
+            const auto mime = index::Lower(HeaderValue(result.header, "Content-Type"));
+            // A login HTML page cannot release cached metadata from the SD card.
+            const bool metadata_access = result.success && result.code == 200 && mime.find("json") != mime.npos;
+            hit = metadata_access && Cacheable(result.header) && Validators(result.header) == saved.validators
+                && snapshot::Load(candidate, saved, token, Digest, parsed->records);
+            if (diagnostic) diagnostic->Event(hit ? "metadata_snapshot=hit" : "metadata_snapshot=refresh");
+            if (!hit && !token.stop_requested()) result = request(cookie, false);
+        }
+        if (token.stop_requested()) return false;
+        if (!hit && (!result.success || result.code != 200 || result.data.size() > LIMIT
+            || !index::ParseArtwork(reinterpret_cast<const char*>(result.data.data()), result.data.size(), parsed->records))) return false;
+    }
+    if (!hit) {
         const auto& artwork_base = from_graphql ? root : endpoint;
         for (auto& art : parsed->records) {
             art.icon = ResolveUrl(artwork_base, art.icon);
@@ -717,6 +720,10 @@ auto FetchIndex(const std::string& url, const Config& config, std::stop_token to
     }
     if (token.stop_requested()) return false;
     if (!parsed_ok) { error = i18n::get(error); return false; }
+    if (legacy && motd && scope == IndexScope::Catalog) {
+        const auto header = result.header.Find("X-Ownfoil-Motd");
+        *motd = header == result.header.m_map.end() ? std::string{} : index::LegacyMessageOfTheDay(header->second);
+    }
     error.clear();
     if (legacy_result) *legacy_result = legacy;
     if (header_result) *header_result = strict;
@@ -1666,10 +1673,13 @@ static auto FetchPublicCatalogRecords(const std::string& provider, const std::st
     return index::ParseArtwork(reinterpret_cast<const char*>(response.data.data()), response.data.size(), out);
 }
 
-auto LookupPublicArtwork(const std::string& provider, const std::string& id, std::stop_token token, ShopApp& out) -> bool {
+auto LookupPublicArtwork(const std::string& base_url, const std::string& provider, const std::string& id,
+    std::stop_token token, ShopApp& out) -> bool {
     ON_SCOPE_EXIT(if (!out.platform.empty()) LearnPlatform(provider, id, out.platform));
     if (token.stop_requested() || provider.empty() || id.size() != 16 || index::Id(id) != id) return false;
-    const auto key = provider + '#' + id;
+    const bool use_libretro_mirror = id.starts_with("05") && index::IsNinMagicArtwork(provider)
+        && IsSameOrigin("https://neromagic.switchip.es/", base_url);
+    const auto key = provider + '#' + id + (use_libretro_mirror ? "#libretro-mirror" : "");
     {
         std::scoped_lock lock(g_public_artwork_mutex);
         const auto found = g_public_artwork_cache.find(key);
@@ -1684,8 +1694,12 @@ auto LookupPublicArtwork(const std::string& provider, const std::string& id, std
     for (const auto& record : records) {
         if (record.id != id) continue;
         // An exact ID is required even when a search page offered nearby titles.
-        out.icon = {ResolveUrl(provider, record.icon), false};
-        out.banner = {ResolveUrl(provider, record.banner), false};
+        const auto artwork_url = [&](const std::string& original) {
+            auto mirror = use_libretro_mirror ? index::LibretroBoxartMirror(original) : std::string{};
+            return mirror.empty() ? ResolveUrl(provider, original) : std::move(mirror);
+        };
+        out.icon = {artwork_url(record.icon), false};
+        out.banner = {artwork_url(record.banner), false};
         if (out.icon.url.empty()) out.icon = out.banner;
         if (out.banner.url.empty()) out.banner = out.icon;
         out.platform = record.platform;
@@ -1716,7 +1730,7 @@ auto LookupGamePresentation(const Config& config, const ShopApp& card, std::stop
     // also identifies retro packages whose IDs carry no console information.
     if (!config.artwork_search_url.empty() && (out.icon.url.empty() || out.platform.empty() || !id.starts_with("01"))) {
         ShopApp web;
-        if (LookupPublicArtwork(config.artwork_search_url, id, token, web)) {
+        if (LookupPublicArtwork(config.resolved_url, config.artwork_search_url, id, token, web)) {
             if (out.icon.url.empty()) out.icon = std::move(web.icon);
             if (out.banner.url.empty()) out.banner = std::move(web.banner);
             if (out.genre.empty()) out.genre = std::move(web.genre);

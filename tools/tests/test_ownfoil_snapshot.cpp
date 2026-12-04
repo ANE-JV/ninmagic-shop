@@ -32,13 +32,13 @@ struct MemoryLimit { std::size_t bytes; };
 using OnProgress = std::function<bool(s64,s64,s64,s64)>;
 using StopToken = std::stop_token;
 struct Server {
-    bool denied{}, private_metadata{true}, html{}, fail_head{};
+    bool denied{}, private_metadata{true}, html{}, fail_head{}, fail_login{};
     std::string etag{"version-1"};
     std::string body = R"({"games":[{"app_id":"0100000000000000","name":"Demo","app_type":"BASE","iconUrl":"https://images.test/cover.jpg","owned":true}]})";
     std::vector<std::string> graphql_pages;
     std::vector<size_t> graphql_requests;
     long graphql_status{200};
-    unsigned bodies{}, heads{}, logins{};
+    unsigned bodies{}, heads{}, logins{}, metadata_requests{};
 } server;
 struct Api {
     template<class... Options> static ApiResult ToMemory(Url url, Fields fields, Header headers, Flags flags, Options...) {
@@ -49,6 +49,7 @@ struct Api {
             assert(headers.m_map.at("Cookie") == "session=secret-marker");
             assert(headers.m_map.at("Content-Type") == "application/json");
             assert(fields.value.find("owned:true,appType:[BASE],groupByAppId:true") != std::string::npos);
+            assert(fields.value.find("pageSize:1000") != std::string::npos);
             const auto arg = fields.value.find("\"page\":");
             assert(arg != std::string::npos);
             const auto page = std::stoul(fields.value.substr(arg + 7));
@@ -62,11 +63,12 @@ struct Api {
         }
         ++server.logins;
         result.code = 302;
-        result.header.m_map.emplace("Set-Cookie", server.denied ? "session=denied" : "session=secret-marker");
+        if (!server.denied && !server.fail_login) result.header.m_map.emplace("Set-Cookie", "session=secret-marker");
         return result;
     }
     template<class... Options> static ApiResult ToMemory(Url, Header headers, UserPass, PreemptiveAuth, Flags flags, Options...) {
         ApiResult result;
+        ++server.metadata_requests;
         const bool head = flags.value & Flag_NoBody;
         if (head) ++server.heads;
         if (server.denied) { result.code = 403; return result; }
@@ -178,17 +180,17 @@ int main(int argc,char** argv) {
     std::filesystem::remove(disk);
 
     constexpr auto nero = "https://neromagic.switchip.es/";
-    assert(open(profile, nero) && curl::server.graphql_requests.empty()); // Use working legacy metadata first.
     auto nero_profile = profile;
     nero_profile.uid = "profile-Nero";
     const auto nero_disk = CatalogSnapshotPath(nero, nero_profile);
-    curl::server.html = true;
     curl::server.graphql_pages = {
-        R"({"data":{"apps":{"total":501,"items":[{"appId":"0100000000000000","titledb":{"name":"Demo","publisher":"Studio","category":["Action"],"intro":"Description","iconUrl":"art/demo.png"}},{ "appId":"invalid01", "titledb":{"name":"Wrong"}}]}}})",
-        R"({"data":{"apps":{"total":502,"items":[{"appId":"0100000000000000","titledb":{"name":"Duplicate"}},{"appId":"0557200000010000","titledb":null,"title":{"name":"1942"}}]}}})",
+        R"({"data":{"apps":{"total":1001,"items":[{"appId":"0100000000000000","titledb":{"name":"Demo","publisher":"Studio","category":["Action"],"intro":"Description","iconUrl":"art/demo.png"}},{ "appId":"invalid01", "titledb":{"name":"Wrong"}}]}}})",
+        R"({"data":{"apps":{"total":1002,"items":[{"appId":"0100000000000000","titledb":{"name":"Duplicate"}},{"appId":"0557200000010000","titledb":null,"title":{"name":"1942"}}]}}})",
     };
+    const auto legacy_before = curl::server.metadata_requests;
     assert(open(nero_profile, nero) && view->records.size() == 2);
     assert((curl::server.graphql_requests == std::vector<size_t>{1, 2}));
+    assert(curl::server.metadata_requests == legacy_before);
     assert(view->records[0].name == "Demo" && view->records[0].platform == "Nintendo Switch");
     assert(view->records[0].icon == std::string{nero} + "art/demo.png" && view->records[0].description == "Description");
     assert(view->records[1].name == "1942" && view->records[1].platform == "NES");
@@ -202,11 +204,20 @@ int main(int argc,char** argv) {
 
     curl::server.graphql_requests.clear();
     curl::server.graphql_pages[1] = R"({"errors":[{"message":"Page failed"}]})";
+    curl::server.html = true;
     assert(!open(nero_profile, nero) && !view && !std::filesystem::exists(nero_disk));
     assert((curl::server.graphql_requests == std::vector<size_t>{1, 2}));
+    assert(curl::server.metadata_requests == legacy_before + 1);
+
+    curl::server.graphql_requests.clear();
+    curl::server.html = false;
+    assert(open(nero_profile, nero) && view->records.size() == 1 && view->records[0].name == "Demo");
+    assert((curl::server.graphql_requests == std::vector<size_t>{1, 2}));
+    assert(curl::server.metadata_requests == legacy_before + 2 && std::filesystem::exists(nero_disk));
 
     curl::server.graphql_requests.clear();
     curl::server.graphql_status = 302;
+    curl::server.html = true;
     assert(!open(nero_profile, nero) && !view && (curl::server.graphql_requests == std::vector<size_t>{1}));
 
     curl::server.graphql_requests.clear();
@@ -214,6 +225,13 @@ int main(int argc,char** argv) {
     assert(!open(nero_profile, nero) && !view && curl::server.graphql_requests.empty());
     curl::server.denied = false;
     curl::server.private_metadata = false;
+    curl::server.fail_login = true;
+    curl::server.html = false;
+    auto public_legacy = nero_profile;
+    public_legacy.uid = "profile-Nero-Public";
+    assert(open(public_legacy, nero) && view->records.size() == 1 && curl::server.graphql_requests.empty());
+    curl::server.fail_login = false;
+    curl::server.html = true;
     auto custom = nero_profile;
     custom.metadata_url = std::string{nero} + "custom-metadata";
     assert(!open(custom, nero) && !view && curl::server.graphql_requests.empty());

@@ -720,11 +720,12 @@ void Menu::QueuePublicArtwork(Entry& entry) {
     entry.artwork_tried = true;
     const auto index = &entry - m_entries.data();
     const auto id = entry.app.artwork_id;
+    const auto base_url = m_base_url;
     const auto provider = m_config.artwork_search_url;
     const auto token = m_page_stop.get_token();
-    m_artwork_workers[slot] = std::make_unique<utils::Async>([this, index, id, provider, token] {
+    m_artwork_workers[slot] = std::make_unique<utils::Async>([this, index, id, base_url, provider, token] {
         sphaira::ownfoil::api::ShopApp artwork;
-        const auto found = sphaira::ownfoil::api::LookupPublicArtwork(provider, id, token, artwork);
+        const auto found = sphaira::ownfoil::api::LookupPublicArtwork(base_url, provider, id, token, artwork);
         evman::push(evman::CallbackEventData{[this, index, found, artwork = std::move(artwork)]() mutable {
             if (!found || index < 0 || index >= static_cast<s64>(m_entries.size())) return;
             auto& entry = m_entries[index];
@@ -759,7 +760,7 @@ auto Menu::GetImage(Entry& entry, bool banner, int& budget) -> int {
     }
     if (budget <= 0) return handle;
 
-    const auto end = m_native_foil_catalog ? m_cover_workers.end() : m_cover_workers.begin() + 2;
+    const auto end = m_use_all_cover_workers ? m_cover_workers.end() : m_cover_workers.begin() + 2;
     const auto slot = std::find_if(m_cover_workers.begin(), end,
         [](const auto& worker) { return !worker || worker->HasFinished(); });
     if (slot == end) return handle;
@@ -1172,7 +1173,8 @@ void Menu::OpenCatalog(const sphaira::ownfoil::api::ConnectResult& connection, c
     m_recent_covers.Clear();
     m_config = config;
     m_base_url = connection.base_url;
-    m_native_foil_catalog = sphaira::ownfoil::api::UsesNativeFoilCatalog(m_base_url, m_config);
+    m_use_all_cover_workers = sphaira::ownfoil::api::UsesNativeFoilCatalog(m_base_url, m_config)
+        || (m_config.json_index && sphaira::ownfoil::IsSameOrigin(m_base_url, "https://neromagic.switchip.es/"));
     m_directory_stack.clear();
     m_folder_names.clear();
     m_pending_page.reset();
