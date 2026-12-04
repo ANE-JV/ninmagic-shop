@@ -18,6 +18,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <unordered_set>
 #include <cstring>
 #include <algorithm>
 #include <cstdio>
@@ -366,6 +367,88 @@ auto FormValue(const std::string& value) -> std::string {
     return encoded;
 }
 
+// NeroMagic's directory and legacy web API can be served by different
+// frontends. Read the owned titles with the existing web session in that case.
+auto FetchNeroMagicGraphqlArtwork(const std::string& root, const std::string& cookie, std::stop_token token,
+    std::vector<index::Artwork>& out, const ConnectionDiagnostic* diagnostic) -> bool {
+    const auto url = ResolveUrl(root, "api/graphql");
+    if (!IsSameOrigin(root, url)) return false;
+    constexpr size_t page_size = 500;
+    constexpr size_t max_records = 100000;
+    constexpr size_t max_page_bytes = 4 * 1024 * 1024;
+    constexpr auto query = "query($page:Int!){apps(owned:true,appType:[BASE],groupByAppId:true,page:$page,pageSize:500)"
+        "{total items{appId titledb{name publisher category intro iconUrl bannerUrl} title{name}}}}";
+    std::vector<index::Artwork> records;
+    std::unordered_set<std::string> seen;
+    size_t bytes_left = 32 * 1024 * 1024;
+    size_t pages = 1;
+    for (size_t page = 1; page <= pages; ++page) {
+        if (token.stop_requested() || !bytes_left) return false;
+        const auto limit = std::min(max_page_bytes, bytes_left);
+        const auto body = std::string{"{\"query\":\""} + query + "\",\"variables\":{\"page\":" + std::to_string(page) + "}}";
+        const auto trace = diagnostic && page == 1;
+        const auto result = curl::Api().ToMemory(curl::Url{url}, curl::Fields{body},
+            curl::Header{{{"Content-Type", "application/json"}, {"Accept", "application/json"}, {"Cookie", cookie}}},
+            curl::Flags{static_cast<u32>(curl::Flag_KeepErrorBody | curl::Flag_NoRedirect | (trace ? curl::Flag_ConnectionDiagnostic : 0))},
+            curl::StopToken{token}, curl::MemoryLimit{limit});
+        if (trace) diagnostic->Response("artwork-graphql", url, result);
+        if (token.stop_requested() || !result.success || result.code != 200 || result.data.size() > limit) return false;
+        bytes_left -= result.data.size();
+
+        const std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)> doc{
+            yyjson_read(reinterpret_cast<const char*>(result.data.data()), result.data.size(), YYJSON_READ_NOFLAG), &yyjson_doc_free};
+        if (!doc) return false;
+        const auto envelope = yyjson_doc_get_root(doc.get());
+        if (const auto errors = yyjson_obj_get(envelope, "errors"); yyjson_arr_size(errors)) return false;
+        const auto apps = yyjson_obj_get(yyjson_obj_get(envelope, "data"), "apps");
+        const auto items = yyjson_obj_get(apps, "items");
+        if (!yyjson_is_arr(items) || yyjson_arr_size(items) > page_size) return false;
+        if (page == 1) {
+            const auto total = yyjson_obj_get(apps, "total");
+            if (!yyjson_is_int(total) || yyjson_get_sint(total) <= 0 || yyjson_get_sint(total) > static_cast<s64>(max_records)) return false;
+            // Hold the initial page count steady if the library is still being
+            // indexed. Rows that shift between pages are deduplicated below.
+            pages = (static_cast<size_t>(yyjson_get_sint(total)) + page_size - 1) / page_size;
+        }
+        if (yyjson_arr_size(items) == 0) break;
+
+        size_t i, count;
+        yyjson_val* item;
+        yyjson_arr_foreach(items, i, count, item) {
+            const auto app_id = index::String(item, "appId");
+            if (app_id.size() != 16) continue;
+            auto id = index::Id(app_id);
+            if (id.empty() || !seen.insert(id).second) continue;
+            const auto db = yyjson_obj_get(item, "titledb");
+            index::Artwork art;
+            art.id = std::move(id);
+            art.title_id = art.id;
+            art.kind = index::Kind::Base;
+            art.owned = true;
+            art.name = index::String(db, "name");
+            const auto db_name = index::Lower(art.name);
+            const bool named = !db_name.empty() && db_name != "unknown" && db_name != "unrecognized"
+                && db_name.find("not found in titledb") == std::string::npos;
+            if (!named) art.name = index::String(yyjson_obj_get(item, "title"), "name");
+            art.genre = index::Genre(db);
+            art.description = index::Description(db);
+            art.icon = index::RealArtwork(index::Image(db, "iconUrl"));
+            art.banner = index::RealArtwork(index::Image(db, "bannerUrl"));
+            art.platform = index::NeroMagicPlatform(root, art.id, art.name);
+            if (art.platform.empty()) art.platform = index::PlatformFromTags(art.name);
+            if (art.platform.empty() && art.id.starts_with("01") && named
+                && (!index::String(db, "publisher").empty() || !art.icon.empty() || !art.banner.empty())) {
+                art.platform = "Nintendo Switch";
+            }
+            records.push_back(std::move(art));
+        }
+    }
+    if (token.stop_requested() || records.empty()) return false;
+    if (diagnostic) diagnostic->Event("artwork-graphql records=" + std::to_string(records.size()));
+    out = std::move(records);
+    return true;
+}
+
 // Older Ownfoil's web already publishes the artwork at /api/titles, behind its
 // existing /login session. Reuse the saved account; create no users or web data.
 // A custom public JSON endpoint may be on another origin, which gets no login.
@@ -437,6 +520,7 @@ auto FetchWebArtwork(const std::string& directory, const Config& config, std::st
     }
     auto parsed = std::make_shared<ArtworkSnapshot>();
     bool hit{};
+    bool from_graphql{};
     if (warm) {
         if (token.stop_requested() || result.code == 401 || result.code == 403 || result.code == 302) return false;
         const auto mime = index::Lower(HeaderValue(result.header, "Content-Type"));
@@ -449,17 +533,24 @@ auto FetchWebArtwork(const std::string& directory, const Config& config, std::st
     }
     if (token.stop_requested()) return false;
     if (!hit) {
-        if (!result.success || result.code != 200 || result.data.size() > LIMIT) return false;
-        if (!index::ParseArtwork(reinterpret_cast<const char*>(result.data.data()), result.data.size(), parsed->records)) return false;
+        const bool legacy_ok = result.success && result.code == 200 && result.data.size() <= LIMIT
+            && index::ParseArtwork(reinterpret_cast<const char*>(result.data.data()), result.data.size(), parsed->records);
+        if ((!legacy_ok || parsed->records.empty()) && can_login
+            && IsSameOrigin("https://neromagic.switchip.es/", root) && IsSameOrigin(root, directory)
+            && result.code != 401 && result.code != 403 && result.code != 302 && (!cookie.empty() || login_session())) {
+            from_graphql = FetchNeroMagicGraphqlArtwork(root, cookie, token, parsed->records, diagnostic);
+        }
+        if (!legacy_ok && !from_graphql) return false;
+        const auto& artwork_base = from_graphql ? root : endpoint;
         for (auto& art : parsed->records) {
-            art.icon = ResolveUrl(endpoint, art.icon);
-            art.banner = ResolveUrl(endpoint, art.banner);
+            art.icon = ResolveUrl(artwork_base, art.icon);
+            art.banner = ResolveUrl(artwork_base, art.banner);
         }
     }
     parsed->by_identity = index::IndexArtwork(parsed->records);
     if (token.stop_requested()) return false;
     std::string staged;
-    if (!hit && !path.empty() && now > 0 && Cacheable(result.header)
+    if (!hit && !from_graphql && !path.empty() && now > 0 && Cacheable(result.header)
             && index::Lower(HeaderValue(result.header, "Content-Type")).find("json") != std::string::npos
             && R_SUCCEEDED(fs::FsNativeSd().CreateDirectoryRecursively(CatalogDirectory))) {
         snapshot::Header header{};

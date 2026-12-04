@@ -88,7 +88,7 @@ def main():
     api = (ROOT / "sphaira/source/utils/ownfoil_api.cpp").read_text(encoding="utf-8")
     (args.output / "production_snapshot.inc").write_text("\n".join(definition(api, signature) for signature in (
         "auto CatalogSnapshotPath(", "auto HeaderValue(", "auto Validators(", "auto Cacheable(",
-        "auto FormValue(", "auto FetchWebArtwork(")), encoding="utf-8")
+        "auto FormValue(", "auto FetchNeroMagicGraphqlArtwork(", "auto FetchWebArtwork(")), encoding="utf-8")
     snapshot_exe = args.output / ("test_ownfoil_snapshot.exe" if sys.platform == "win32" else "test_ownfoil_snapshot")
     subprocess.run([args.cxx, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O1",
         "-I", compiler_path(args.cxx, args.output), "-I", compiler_path(args.cxx, ROOT / "sphaira/include"),

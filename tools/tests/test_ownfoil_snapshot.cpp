@@ -1,6 +1,7 @@
 // A real reconnect discards every in-memory artwork object. The disk format,
 // network state machine, profile scope and validation below are production
 // code; this transport makes body downloads observable without signing in.
+#include "utils/ownfoil_catalog.hpp"
 #include "utils/ownfoil_profile.hpp"
 #include "utils/ownfoil_snapshot.hpp"
 #include <atomic>
@@ -10,6 +11,7 @@
 #include <functional>
 #include <iostream>
 #include <mutex>
+#include <unordered_set>
 using namespace sphaira::ownfoil;
 using u8 = unsigned char;
 using u32 = unsigned;
@@ -33,12 +35,32 @@ struct Server {
     bool denied{}, private_metadata{true}, html{}, fail_head{};
     std::string etag{"version-1"};
     std::string body = R"({"games":[{"app_id":"0100000000000000","name":"Demo","app_type":"BASE","iconUrl":"https://images.test/cover.jpg","owned":true}]})";
+    std::vector<std::string> graphql_pages;
+    std::vector<size_t> graphql_requests;
+    long graphql_status{200};
     unsigned bodies{}, heads{}, logins{};
 } server;
 struct Api {
-    template<class... Options> static ApiResult ToMemory(Url, Fields, Header, Flags, Options...) {
-        ++server.logins;
+    template<class... Options> static ApiResult ToMemory(Url url, Fields fields, Header headers, Flags flags, Options...) {
         ApiResult result;
+        if (url.value.ends_with("api/graphql")) {
+            assert(url.value == "https://neromagic.switchip.es/api/graphql");
+            assert(flags.value & Flag_NoRedirect);
+            assert(headers.m_map.at("Cookie") == "session=secret-marker");
+            assert(headers.m_map.at("Content-Type") == "application/json");
+            assert(fields.value.find("owned:true,appType:[BASE],groupByAppId:true") != std::string::npos);
+            const auto arg = fields.value.find("\"page\":");
+            assert(arg != std::string::npos);
+            const auto page = std::stoul(fields.value.substr(arg + 7));
+            server.graphql_requests.push_back(page);
+            result.code = server.graphql_status;
+            if (page > 0 && page <= server.graphql_pages.size()) {
+                const auto& content = server.graphql_pages[page - 1];
+                result.data.assign(content.begin(), content.end());
+            }
+            return result;
+        }
+        ++server.logins;
         result.code = 302;
         result.header.m_map.emplace("Set-Cookie", server.denied ? "session=denied" : "session=secret-marker");
         return result;
@@ -107,9 +129,9 @@ int main(int argc,char** argv) {
     const std::string root = "https://catalog.test/";
     std::string listing = "authenticated-root-v1";
     std::shared_ptr<const ArtworkSnapshot> view;
-    const auto open = [&](const Config& config) {
+    const auto open = [&](const Config& config, const std::string& url = "https://catalog.test/") {
         g_artwork_cache = {}; view.reset(); // Simulate a new process on each call.
-        return FetchWebArtwork(root, config, {}, true, listing, view);
+        return FetchWebArtwork(url, config, {}, true, listing, view);
     };
     assert(open(profile) && view->records.size() == 1 && curl::server.bodies == 1);
     const auto disk = CatalogSnapshotPath(root,profile);
@@ -123,7 +145,9 @@ int main(int argc,char** argv) {
     assert(open(profile) && view->records[0].name == "Demo" && curl::server.bodies == 1);
     assert(curl::server.heads == 1 && curl::server.logins == 2);
     curl::server.denied = true; assert(!open(profile) && !view); curl::server.denied = false;
-    curl::server.html = true; assert(!open(profile) && !view); curl::server.html = false;
+    curl::server.html = true;
+    assert(!open(profile) && !view && curl::server.graphql_requests.empty());
+    curl::server.html = false;
     auto before = curl::server.bodies;
     auto other = profile; other.uid = "profile-B";
     assert(CatalogSnapshotPath(root,other) != disk && open(other) && curl::server.bodies == before + 1);
@@ -152,6 +176,50 @@ int main(int argc,char** argv) {
         assert(bytes.find("signed=private") == std::string::npos);
     }
     std::filesystem::remove(disk);
+
+    constexpr auto nero = "https://neromagic.switchip.es/";
+    assert(open(profile, nero) && curl::server.graphql_requests.empty()); // Use working legacy metadata first.
+    auto nero_profile = profile;
+    nero_profile.uid = "profile-Nero";
+    const auto nero_disk = CatalogSnapshotPath(nero, nero_profile);
+    curl::server.html = true;
+    curl::server.graphql_pages = {
+        R"({"data":{"apps":{"total":501,"items":[{"appId":"0100000000000000","titledb":{"name":"Demo","publisher":"Studio","category":["Action"],"intro":"Description","iconUrl":"art/demo.png"}},{ "appId":"invalid01", "titledb":{"name":"Wrong"}}]}}})",
+        R"({"data":{"apps":{"total":502,"items":[{"appId":"0100000000000000","titledb":{"name":"Duplicate"}},{"appId":"0557200000010000","titledb":null,"title":{"name":"1942"}}]}}})",
+    };
+    assert(open(nero_profile, nero) && view->records.size() == 2);
+    assert((curl::server.graphql_requests == std::vector<size_t>{1, 2}));
+    assert(view->records[0].name == "Demo" && view->records[0].platform == "Nintendo Switch");
+    assert(view->records[0].icon == std::string{nero} + "art/demo.png" && view->records[0].description == "Description");
+    assert(view->records[1].name == "1942" && view->records[1].platform == "NES");
+    std::vector<index::File> folders(3);
+    folders[0].name = "Demo";
+    folders[1].name = "[0557200000010000]";
+    folders[2].name = "Wrong";
+    for (auto& folder : folders) folder.directory = true;
+    const auto mapped = index::AddGameFolderCards(folders, view->records);
+    assert(mapped.mapped_folders == 2 && mapped.unresolved_folders == 1 && !std::filesystem::exists(nero_disk));
+
+    curl::server.graphql_requests.clear();
+    curl::server.graphql_pages[1] = R"({"errors":[{"message":"Page failed"}]})";
+    assert(!open(nero_profile, nero) && !view && !std::filesystem::exists(nero_disk));
+    assert((curl::server.graphql_requests == std::vector<size_t>{1, 2}));
+
+    curl::server.graphql_requests.clear();
+    curl::server.graphql_status = 302;
+    assert(!open(nero_profile, nero) && !view && (curl::server.graphql_requests == std::vector<size_t>{1}));
+
+    curl::server.graphql_requests.clear();
+    curl::server.denied = true;
+    assert(!open(nero_profile, nero) && !view && curl::server.graphql_requests.empty());
+    curl::server.denied = false;
+    curl::server.private_metadata = false;
+    auto custom = nero_profile;
+    custom.metadata_url = std::string{nero} + "custom-metadata";
+    assert(!open(custom, nero) && !view && curl::server.graphql_requests.empty());
+    curl::server.private_metadata = true;
+    curl::server.html = false;
+
     if (argc == 2) {
         std::ifstream input(argv[1],std::ios::binary);
         curl::server.body.assign(std::istreambuf_iterator<char>(input),{});
