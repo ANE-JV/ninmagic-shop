@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "app": "NinMagic Shop",
-  "version": "0.1.30",
-  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/30108f7a330339192fe179f5c28e7ba279e75b95/releases/0.1.30/NinMagic-Shop.nro",
-  "bytes": 4915886,
-  "sha256": "5e590bcdc72603bd6cfb799374f89a1f19b8fd5ed70e46fb33ef05b0dc56fed9",
-  "notes": "Nueva carpeta Switch 2 con Fast Fusion, Mario Tennis Fever y Pokémon Pokopia, con sus carátulas."
+  "version": "0.1.31",
+  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/8774d1685a5cb704d15d808b09152adcac6c7447/releases/0.1.31/NinMagic-Shop.nro",
+  "bytes": 4919982,
+  "sha256": "1d8d7bd8d3140900b5dd55d1c2f1668c09e5c03b2bf3ea17e53ed6df6cc9d7f6",
+  "notes": "Corrige las carátulas de Fast Fusion, Mario Tennis Fever y Pokémon Pokopia en la sección Switch 2."
 }
