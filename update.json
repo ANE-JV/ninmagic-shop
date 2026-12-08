@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "app": "NinMagic Shop",
-  "version": "0.1.28",
-  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/4ff8deb9779a5e052a0fe27d73b7c01fae5c23ce/releases/0.1.28/NinMagic-Shop.nro",
-  "bytes": 4834882,
-  "sha256": "1743e2b847c450fd64b4deb23244fad344b7228d8f733ae0ff69fe003e45f854",
-  "notes": "Acelera el catálogo y las carátulas de NeroMagic y muestra el mensaje de bienvenida de Ownfoil."
+  "version": "0.1.30",
+  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/30108f7a330339192fe179f5c28e7ba279e75b95/releases/0.1.30/NinMagic-Shop.nro",
+  "bytes": 4915886,
+  "sha256": "5e590bcdc72603bd6cfb799374f89a1f19b8fd5ed70e46fb33ef05b0dc56fed9",
+  "notes": "Nueva carpeta Switch 2 con Fast Fusion, Mario Tennis Fever y Pokémon Pokopia, con sus carátulas."
 }
