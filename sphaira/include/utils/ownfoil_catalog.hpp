@@ -21,6 +21,28 @@ inline bool IsPlaceholderName(std::string_view name, std::string_view id) {
         || value == key || value == "not found in titledb" || value == key + " not found in titledb";
 }
 
+// Some shop packages use a Switch-format filename and lack a TitleDB record.
+// Classify these exact base identities without changing their install IDs.
+inline auto Switch2TitleName(std::string_view id) -> std::string_view {
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 3> titles{{
+        {"0100502C8CDC6000", "Fast Fusion"},
+        {"01004065F04FC000", "Mario Tennis Fever"},
+        {"0100289584648000", "Pokémon Pokopia"},
+    }};
+    for (const auto& [title_id, title_name] : titles) {
+        if (std::ranges::equal(id, title_id, [](unsigned char a, unsigned char b) { return std::toupper(a) == b; })) return title_name;
+    }
+    return {};
+}
+
+inline bool ApplyKnownSwitch2Title(std::string_view id, std::string& name, std::string& platform) {
+    const auto title = Switch2TitleName(id);
+    if (title.empty()) return false;
+    platform = "Nintendo Switch 2";
+    if (IsPlaceholderName(name, id)) name = title;
+    return true;
+}
+
 // A directory listing can name packages for which the catalogue has no TitleDB
 // entry. It may only supply a name for the same app ID.
 template<class Rows>
@@ -219,6 +241,9 @@ inline void ApplyNinMagicPlatforms(std::vector<File>& files, std::string_view ar
     const auto eligible = [](const File& file) {
         return !file.directory && (file.kind == Kind::Base || file.kind == Kind::Unknown);
     };
+    for (auto& file : files) {
+        if (eligible(file) && ApplyKnownSwitch2Title(file.id, file.name, file.platform)) file.platform_learned = false;
+    }
     ApplyVerifiedRetroSeries(files, artwork_provider, eligible);
     ApplyNinMagicCollection(files, artwork_provider, eligible);
 }

@@ -3,6 +3,7 @@
 #include "ui/shop_style.hpp"
 #include "ui/shop_layout.hpp"
 #include "ui/shop_console_logos.hpp"
+#include "ui/shop_navigation.hpp"
 #include <string>
 #include <vector>
 
@@ -93,7 +94,7 @@ inline void ConsoleRow(NVGcontext* vg, Rect bounds, std::string_view platform, i
     const auto side = badge.h;
     DrawConsoleLogo(vg, {badge.x + (badge.w - side) * .5f, badge.y, side, side}, logos, platform);
     CatalogLabel(vg, {bounds.x + 48.f, bounds.y, bounds.w - 61.f, bounds.h},
-        platform == "__unknown__" ? "Sin clasificar" : platform, 17.f, White, true, 12.5f);
+        PlatformDisplayName(platform), 17.f, White, true, 12.5f);
 }
 
 inline void DrawAppUpdateIndicator(NVGcontext* vg, Rect bounds) {

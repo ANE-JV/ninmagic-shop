@@ -20,6 +20,7 @@
 #include "i18n.hpp"
 #include "log.hpp"
 #include "utils/utils.hpp"
+#include "utils/ownfoil_catalog.hpp"
 #include "utils/ownfoil_index.hpp"
 #include "utils/ownfoil_install_plan.hpp"
 
@@ -36,6 +37,7 @@ namespace sphaira::ui::menu::ownfoil {
 namespace {
 
 namespace api = sphaira::ownfoil::api;
+namespace index = sphaira::ownfoil::index;
 namespace installed = sphaira::ownfoil::installed;
 
 // Catalog refreshes can replace the selected preview while a sidebar is open.
@@ -329,6 +331,10 @@ auto LoadShopImage(const sphaira::ownfoil::Config& config, const std::string& ar
     const bool backdrop = use.starts_with("banner") || use.starts_with("preview");
     if (!decoded.data.empty() || token.stop_requested() || (!card && !backdrop)) return decoded;
 
+    if (!index::Switch2TitleName(artwork_id).empty()) {
+        const auto cover = "romfs:/theme/switch2/" + index::Id(artwork_id) + ".jpg";
+        return ImageLoadFromFile(cover.c_str());
+    }
     const auto fallback = api::FallbackArtworkUrl(artwork_id, !card);
     if (fallback.empty() || fallback == image.url) return {};
     return FetchImage(config, artwork_id, {fallback, false}, kind, max_edge, token);

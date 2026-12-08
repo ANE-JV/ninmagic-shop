@@ -297,6 +297,7 @@ void Menu::CycleView() {
 }
 
 void Menu::UpdateCatalogSummary() {
+    const auto focused = m_sidebar_index < m_platform_choices.size() ? m_platform_choices[m_sidebar_index] : std::string{};
     const auto available = sphaira::ownfoil::api::CachedPlatforms(m_base_url, m_config);
     // Keep discoveries for the connected shop. A filtered page or folder
     // may supply more evidence, but it cannot remove another console.
@@ -308,6 +309,14 @@ void Menu::UpdateCatalogSummary() {
     for (const auto& entry : m_entries) {
         if (!entry.app.directory) add_platform(entry.app.platform);
     }
+    const auto priority = [](const std::string& label) {
+        return label == "Nintendo Switch" ? 0 : label == "Nintendo Switch 2" ? 1 : 2;
+    };
+    std::stable_sort(m_platform_choices.begin(), m_platform_choices.end(), [&priority](const auto& left, const auto& right) {
+        return priority(left) < priority(right);
+    });
+    if (const auto selected = std::find(m_platform_choices.begin(), m_platform_choices.end(), focused); selected != m_platform_choices.end())
+        m_sidebar_index = static_cast<size_t>(selected - m_platform_choices.begin());
     m_catalog_status = sphaira::ownfoil::api::CachedCatalogStatus(m_base_url, m_config);
 }
 void Menu::SelectPlatform(const std::string& platform) {
@@ -666,7 +675,7 @@ void Menu::DrawHome(NVGcontext* vg, Theme* theme) {
     state.toolbar_focused = m_toolbar_index.has_value();
     state.toolbar_index = m_toolbar_index.value_or(0);
     state.platform = m_platform;
-    state.heading = !m_consolidated ? "Carpetas del servidor" : m_platform.empty() ? "Biblioteca" : m_platform == "__unknown__" ? "Sin clasificar" : m_platform;
+    state.heading = !m_consolidated ? "Carpetas del servidor" : m_platform.empty() ? "Biblioteca" : std::string{shop::PlatformDisplayName(m_platform)};
     state.location = "Biblioteca";
     if (!m_folder_names.empty()) state.location += "  /  " + m_folder_names.back();
     else if (!m_config.name.empty()) state.location += "  /  " + m_config.name;
@@ -736,8 +745,7 @@ void Menu::QueuePublicArtwork(Entry& entry) {
             if ((entry.app.platform.empty() || entry.app.platform_learned) && !artwork.platform.empty()) {
                 entry.app.platform = std::move(artwork.platform);
                 entry.app.platform_learned = true;
-                if (std::find(m_platform_choices.begin(), m_platform_choices.end(), entry.app.platform) == m_platform_choices.end())
-                    m_platform_choices.push_back(entry.app.platform);
+                UpdateCatalogSummary();
             }
         }, token}, false);
     });
@@ -1412,7 +1420,7 @@ void Menu::SetCatalogTitle() {
     if (CATEGORIES[m_category].category == sphaira::ownfoil::api::Category::Search)
         title += SEPARATOR + SearchScope();
     else if (!m_folder_names.empty()) title += SEPARATOR + m_folder_names.back();
-    else if (!m_platform.empty()) title += SEPARATOR + (m_platform == "__unknown__" ? std::string{"Sin clasificar"} : m_platform);
+    else if (!m_platform.empty()) title += SEPARATOR + std::string{shop::PlatformDisplayName(m_platform)};
     SetTitleSubHeading(title);
 }
 
@@ -1437,7 +1445,7 @@ void Menu::ShowCategories() {
             SelectPlatform("");
         }, true);
         for (const auto& platform : platforms) {
-            panel->Add<SidebarEntryCallback>(platform == "__unknown__" ? "Sin clasificar" : platform, [this, platform] { SelectPlatform(platform); }, true);
+            panel->Add<SidebarEntryCallback>(std::string{shop::PlatformDisplayName(platform)}, [this, platform] { SelectPlatform(platform); }, true);
         }
     }
     for (s64 i = 0; i < static_cast<s64>(std::size(CATEGORIES)); i++) {
@@ -1462,7 +1470,7 @@ void Menu::ShowCategories() {
 auto Menu::SearchScope() const -> std::string {
     if (!m_consolidated) return m_folder_names.empty() ? "esta carpeta" : m_folder_names.back();
     if (m_platform.empty()) return "toda la biblioteca";
-    return m_platform == "__unknown__" ? "Sin clasificar" : m_platform;
+    return std::string{sphaira::ui::shop::PlatformDisplayName(m_platform)};
 }
 
 void Menu::ShowSearch(s64 index) {

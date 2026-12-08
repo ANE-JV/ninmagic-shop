@@ -151,6 +151,7 @@ inline auto Platform(std::string value) -> std::string {
     if (prefix != std::string::npos && prefix < 4 && std::all_of(value.begin(), value.begin() + prefix, [](unsigned char c) { return std::isdigit(c); })) value.erase(0, prefix + 3);
     for (const auto& [alias, label] : {
         std::pair{"switch", "Nintendo Switch"}, {"nintendo switch", "Nintendo Switch"},
+        {"switch 2", "Nintendo Switch 2"}, {"switch2", "Nintendo Switch 2"}, {"nintendo switch 2", "Nintendo Switch 2"},
         {"nes", "NES"}, {"famicom", "NES"}, {"nintendo entertainment system", "NES"},
         {"snes", "Super Nintendo"}, {"super nintendo", "Super Nintendo"}, {"super famicom", "Super Nintendo"},
         {"n64", "Nintendo 64"}, {"nintendo 64", "Nintendo 64"},

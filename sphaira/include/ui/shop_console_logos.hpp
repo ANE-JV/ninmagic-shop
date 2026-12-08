@@ -14,6 +14,7 @@ inline auto ConsoleLogoSlot(std::string_view platform) -> std::size_t {
         "Atari 7800", "Atari Jaguar", "PC Engine", "Arcade", "Neo Geo", "Neo Geo Pocket", "Wii U", "Nintendo Switch 2",
     };
     // Some servers return their display labels directly.
+    if (platform == "Nintendo Switch 2") platform = "Nintendo Switch";
     if (platform == "Nintendo Wii") platform = "Wii";
     if (platform == "Nintendo Wii U") platform = "Wii U";
     if (platform == "Nintendo GameCube" || platform == "Gamecube") platform = "GameCube";

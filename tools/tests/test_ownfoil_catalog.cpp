@@ -48,6 +48,40 @@ static void TestPlatformSearch() {
     assert(results("") == Names({"Mario Kart Test", "Mario Advance Test", "Mario Classic", "Mario Mystery", "Loose Mario"}));
 }
 
+static void TestSwitch2Catalog() {
+    using namespace sphaira::ownfoil;
+    constexpr std::string_view listing = R"({"files":[
+      {"url":"/Nintendo Switch/Fast Fusion [0100502c8cdc6000][v0][Nintendo Switch].nsp"},
+      {"url":"/Mario Tennis Fever - Nintendo Switch 2 [01004065F04FC000][v0].nsp"},
+      {"url":"/Pok%C3%A9mon Pokopia - Nintendo Switch 2 [0100289584648000][v0].nsp"},
+      {"url":"/Nintendo Switch/Mario Kart Test [01000000000A0000][v0].nsp"}
+    ]})";
+    std::string error;
+    std::vector<index::File> files;
+    assert(index::Parse(listing.data(), listing.size(), files, error));
+    index::ApplyNinMagicPlatforms(files, "https://ninmagic.com/juegos");
+    const index::BrowseIndex catalog{files};
+    api::CatalogQuery query;
+    query.consolidated = true;
+    query.platform = "Nintendo Switch 2";
+    assert(catalog.Select(files, query).size() == 3);
+    query.category = api::Category::Search;
+    query.search = "pokemon";
+    const auto results = catalog.Select(files, query);
+    assert(results.size() == 1 && files[results.front()].id == "0100289584648000");
+    query.platform = "Nintendo Switch";
+    assert(catalog.Select(files, query).empty());
+    query.search = "mario";
+    const auto first_switch = catalog.Select(files, query);
+    assert(first_switch.size() == 1 && files[first_switch.front()].id == "01000000000A0000");
+
+    std::string native_name = "Unknown", native_platform = "Nintendo Switch";
+    assert(index::ApplyKnownSwitch2Title("01004065f04fc000", native_name, native_platform));
+    assert(native_name == "Mario Tennis Fever" && native_platform == "Nintendo Switch 2");
+    assert(!index::ApplyKnownSwitch2Title("01004065F04FC001", native_name, native_platform));
+    assert(index::PlatformFromPath("/Switch2/Example.nsp") == "Nintendo Switch 2");
+}
+
 static void TestDirectoryNames() {
     using namespace sphaira::ownfoil::index;
     struct Row {
@@ -190,6 +224,7 @@ static void TestLibretroBoxartMirror() {
 int main(int argc, char** argv) {
     TestLibretroBoxartMirror();
     TestPlatformSearch();
+    TestSwitch2Catalog();
     TestDirectoryNames();
     TestNesLibrary();
     using namespace sphaira::ownfoil::index;

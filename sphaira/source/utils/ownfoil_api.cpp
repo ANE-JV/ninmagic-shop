@@ -1245,8 +1245,10 @@ auto ParseApps(const std::vector<u8>& data, const std::string& base_url, AppType
             }
         }
         if (type == AppType::Base) {
-            if (const auto platform = index::NeroMagicPlatform(base_url, app.app_id, app.name); !platform.empty()) {
-                app.platform = platform;
+            if (!index::ApplyKnownSwitch2Title(app.app_id, app.name, app.platform)) {
+                if (const auto platform = index::NeroMagicPlatform(base_url, app.app_id, app.name); !platform.empty()) {
+                    app.platform = platform;
+                }
             }
         }
         if (app.platform.empty()) app.platform = index::PlatformFromTags(app.name);

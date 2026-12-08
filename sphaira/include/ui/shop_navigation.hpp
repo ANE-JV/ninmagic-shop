@@ -4,8 +4,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 
 namespace sphaira::ui::shop {
+inline auto PlatformDisplayName(std::string_view platform) -> std::string_view {
+    if (platform == "Nintendo Switch 2") return "Switch 2";
+    if (platform == "__unknown__") return "Sin clasificar";
+    return platform;
+}
+
 struct PageTarget { std::int64_t page{}, focus{}; };
 
 inline auto AdjacentPage(std::int64_t page, std::int64_t page_count, std::int64_t page_size,
