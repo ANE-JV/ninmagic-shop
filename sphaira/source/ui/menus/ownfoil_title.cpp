@@ -24,6 +24,7 @@
 #include "utils/ownfoil_index.hpp"
 #include "utils/ownfoil_install_plan.hpp"
 
+#include <mutex>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -332,8 +333,15 @@ auto LoadShopImage(const sphaira::ownfoil::Config& config, const std::string& ar
     if (!decoded.data.empty() || token.stop_requested() || (!card && !backdrop)) return decoded;
 
     if (!index::Switch2TitleName(artwork_id).empty()) {
-        const auto cover = "romfs:/theme/switch2/" + index::Id(artwork_id) + ".jpg";
-        return ImageLoadFromFile(cover.c_str());
+        // The UI's RomFS mount is short-lived. A separate mount lets the
+        // artwork workers read bundled covers without closing the UI's mount.
+        static std::mutex cover_mount;
+        const std::scoped_lock lock{cover_mount};
+        if (R_SUCCEEDED(romfsMountSelf("nmcover"))) {
+            ON_SCOPE_EXIT(romfsUnmount("nmcover"));
+            const auto cover = "nmcover:/theme/switch2/" + index::Id(artwork_id) + ".jpg";
+            return ImageLoadFromFile(cover.c_str());
+        }
     }
     const auto fallback = api::FallbackArtworkUrl(artwork_id, !card);
     if (fallback.empty() || fallback == image.url) return {};

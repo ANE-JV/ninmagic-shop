@@ -377,7 +377,7 @@ auto FetchNeroMagicGraphqlArtwork(const std::string& root, const std::string& co
     constexpr size_t max_records = 100000;
     constexpr size_t max_page_bytes = 4 * 1024 * 1024;
     constexpr auto query = "query($page:Int!){apps(owned:true,appType:[BASE],groupByAppId:true,page:$page,pageSize:1000)"
-        "{total items{appId titledb{name publisher category intro iconUrl bannerUrl} title{name}}}}";
+        "{total items{appId titledb{name publisher category intro iconUrl bannerUrl} title{name iconUrl bannerUrl}}}}";
     std::vector<index::Artwork> records;
     std::unordered_set<std::string> seen;
     size_t bytes_left = 32 * 1024 * 1024;
@@ -420,6 +420,7 @@ auto FetchNeroMagicGraphqlArtwork(const std::string& root, const std::string& co
             auto id = index::Id(app_id);
             if (id.empty() || !seen.insert(id).second) continue;
             const auto db = yyjson_obj_get(item, "titledb");
+            const auto title = yyjson_obj_get(item, "title");
             index::Artwork art;
             art.id = std::move(id);
             art.title_id = art.id;
@@ -429,11 +430,13 @@ auto FetchNeroMagicGraphqlArtwork(const std::string& root, const std::string& co
             const auto db_name = index::Lower(art.name);
             const bool named = !db_name.empty() && db_name != "unknown" && db_name != "unrecognized"
                 && db_name.find("not found in titledb") == std::string::npos;
-            if (!named) art.name = index::String(yyjson_obj_get(item, "title"), "name");
+            if (!named) art.name = index::String(title, "name");
             art.genre = index::Genre(db);
             art.description = index::Description(db);
             art.icon = index::RealArtwork(index::Image(db, "iconUrl"));
             art.banner = index::RealArtwork(index::Image(db, "bannerUrl"));
+            if (art.icon.empty()) art.icon = index::RealArtwork(index::Image(title, "iconUrl"));
+            if (art.banner.empty()) art.banner = index::RealArtwork(index::Image(title, "bannerUrl"));
             art.platform = index::NeroMagicPlatform(root, art.id, art.name);
             if (art.platform.empty()) art.platform = index::PlatformFromTags(art.name);
             if (art.platform.empty() && art.id.starts_with("01") && named
@@ -1199,9 +1202,8 @@ auto ParseApps(const std::vector<u8>& data, const std::string& base_url, AppType
         // only a dlc card asks for it.
         app.download = ParseDownload(item, base_url);
 
-        // `titledb` is the app's own catalogue row, `title` the game's. a base
-        // game's app id *is* its title id, so that query asks for only the
-        // first; updates and dlc need both, each filling what the other lacks.
+        // `titledb` describes the app. The shop's `title` fills missing fields,
+        // including covers for custom bases without a TitleDB entry.
         for (const auto key : {"titledb", "title"}) {
             const auto src = yyjson_obj_get(item, key);
             if (!src || !yyjson_is_obj(src)) {
@@ -1515,13 +1517,15 @@ auto JsonString(const std::string& str) -> std::string {
     return out;
 }
 
-// what a card draws, per category, and nothing beyond it. a base game's own
-// catalogue row carries the lot; an update's app id has no row, so its game's
+// A base card uses TitleDB metadata with the shop's art as a fallback.
+// An update's app id has no row, so its game's
 // fills in, and `titleId` is what opens that game's page; a dlc has a row but no
 // icon in it, and carries its game's `titleId` for the installed check plus its
 // own download, which the shop won't answer for under a dlc's id. artwork is
 // THUMB, the size a card draws it at.
-constexpr const char* BASE_FIELDS = "appId displayVersion latestOwnedVersion{displayVersion} titledb{name publisher category intro icon(size:THUMB){url local} banner(size:THUMB){url local}}";
+constexpr const char* BASE_FIELDS = "appId displayVersion latestOwnedVersion{displayVersion} "
+    "titledb{name publisher category intro icon(size:THUMB){url local} banner(size:THUMB){url local}} "
+    "title{name icon(size:THUMB){url local} banner(size:THUMB){url local}}";
 constexpr const char* UPDATE_FIELDS = "appId titleId displayVersion title{name publisher icon(size:THUMB){url local} banner(size:THUMB){url local}}";
 constexpr const char* DLC_FIELDS = "appId titleId displayVersion downloadUrl downloadExtension titledb{name publisher banner(size:THUMB){url local}} title{name icon(size:THUMB){url local}}";
 
@@ -1547,8 +1551,11 @@ auto BuildPageQuery(const CatalogQuery& query, std::string& variables, bool iden
     const char* app_type{"BASE"};
     const char* fields{BASE_FIELDS};
     if (identities_only) {
-        fields = keep_artwork_auth ? "appId titledb{name publisher icon(size:THUMB){url local} banner(size:THUMB){url local}}"
-            : "appId titledb{name publisher icon(size:THUMB){url} banner(size:THUMB){url}}";
+        fields = keep_artwork_auth
+            ? "appId titledb{name publisher icon(size:THUMB){url local} banner(size:THUMB){url local}} "
+              "title{name icon(size:THUMB){url local} banner(size:THUMB){url local}}"
+            : "appId titledb{name publisher icon(size:THUMB){url} banner(size:THUMB){url}} "
+              "title{name icon(size:THUMB){url} banner(size:THUMB){url}}";
     }
     std::string params{"$page:Int!,$pageSize:Int!"};
     // the arguments this category adds to the apps() call, spliced in whole.
