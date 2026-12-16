@@ -53,6 +53,7 @@ static void TestSwitch2Catalog() {
     constexpr std::string_view listing = R"({"files":[
       {"url":"/Nintendo Switch/Fast Fusion [0100502c8cdc6000][v0][Nintendo Switch].nsp"},
       {"url":"/Mario Tennis Fever - Nintendo Switch 2 [01004065F04FC000][v0].nsp"},
+      {"url":"/Donkey Kong Bananza [Nintendo Switch 2][01001CD475D56000][v0].nsp"},
       {"url":"/Pok%C3%A9mon Pokopia - Nintendo Switch 2 [0100289584648000][v0].nsp"},
       {"url":"/Nintendo Switch/Mario Kart Test [01000000000A0000][v0].nsp"}
     ]})";
@@ -64,8 +65,18 @@ static void TestSwitch2Catalog() {
     api::CatalogQuery query;
     query.consolidated = true;
     query.platform = "Nintendo Switch 2";
-    assert(catalog.Select(files, query).size() == 3);
+    const auto all_switch2 = catalog.Select(files, query);
+    assert(all_switch2.size() == 4 && files[all_switch2.front()].id == "01001CD475D56000");
+    assert(index::Switch2TitleName("01001cd475d56000") == "Donkey Kong Bananza");
+    assert(index::Switch2TitleName("01001CD475D56800").empty());
+    assert(index::Switch2TitleName("01001CD475D56001").empty());
     query.category = api::Category::Search;
+    query.search = "bananza";
+    const auto bananza = catalog.Select(files, query);
+    assert(bananza.size() == 1 && files[bananza.front()].id == "01001CD475D56000");
+    query.platform = "Nintendo Switch";
+    assert(catalog.Select(files, query).empty());
+    query.platform = "Nintendo Switch 2";
     query.search = "pokemon";
     const auto results = catalog.Select(files, query);
     assert(results.size() == 1 && files[results.front()].id == "0100289584648000");
@@ -79,6 +90,10 @@ static void TestSwitch2Catalog() {
     assert(index::ApplyKnownSwitch2Title("01004065f04fc000", native_name, native_platform));
     assert(native_name == "Mario Tennis Fever" && native_platform == "Nintendo Switch 2");
     assert(!index::ApplyKnownSwitch2Title("01004065F04FC001", native_name, native_platform));
+    native_name = "Unrecognized";
+    native_platform = "Nintendo Switch";
+    assert(index::ApplyKnownSwitch2Title("01001cd475d56000", native_name, native_platform));
+    assert(native_name == "Donkey Kong Bananza" && native_platform == "Nintendo Switch 2");
     assert(index::PlatformFromPath("/Switch2/Example.nsp") == "Nintendo Switch 2");
 }
 
