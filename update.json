@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "app": "NinMagic Shop",
-  "version": "0.1.32",
-  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/3159739d8c2e6606a32d9d139a570a09e73c8734/releases/0.1.32/NinMagic-Shop.nro",
-  "bytes": 4977874,
-  "sha256": "aabf3c4a5c8b9662e5da06e4ec6ca2afd07dceb2670f47bcb26ea1105d8580df",
-  "notes": "Añade la carátula de Donkey Kong Bananza y reconoce el juego en la sección Switch 2."
+  "version": "0.1.33",
+  "download_url": "https://raw.githubusercontent.com/ANE-JV/ninmagic-shop/2547192d80ec29a27b000e266c5a6d8d86606b10/releases/0.1.33/NinMagic-Shop.nro",
+  "bytes": 5551158,
+  "sha256": "2fe064e2699772111bd6e3cdcb811f5cebcf593a78935fc8e0e1a2e597eafa40",
+  "notes": "Añade Zelda Ocarina of Time a Switch 2 con carátula y contador de MiB. Instala el paquete completo desde Shop y prepara la microSD antes de crear el acceso HOME."
 }
