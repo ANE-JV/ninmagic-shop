@@ -24,11 +24,12 @@ inline bool IsPlaceholderName(std::string_view name, std::string_view id) {
 // Some shop packages use a Switch-format filename and lack a TitleDB record.
 // Classify these exact base identities without changing their install IDs.
 inline auto Switch2TitleName(std::string_view id) -> std::string_view {
-    constexpr std::array<std::pair<std::string_view, std::string_view>, 4> titles{{
+    constexpr std::array<std::pair<std::string_view, std::string_view>, 5> titles{{
         {"01001CD475D56000", "Donkey Kong Bananza"},
         {"0100502C8CDC6000", "Fast Fusion"},
         {"01004065F04FC000", "Mario Tennis Fever"},
         {"0100289584648000", "Pokémon Pokopia"},
+        {"01003B3F305EA000", "The Legend of Zelda - Ocarina of Time"},
     }};
     for (const auto& [title_id, title_name] : titles) {
         if (std::ranges::equal(id, title_id, [](unsigned char a, unsigned char b) { return std::toupper(a) == b; })) return title_name;

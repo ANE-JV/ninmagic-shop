@@ -21,6 +21,7 @@
 #include "log.hpp"
 #include "utils/utils.hpp"
 #include "utils/ownfoil_catalog.hpp"
+#include "utils/oot_install.hpp"
 #include "utils/ownfoil_index.hpp"
 #include "utils/ownfoil_install_plan.hpp"
 
@@ -1527,8 +1528,12 @@ void TitleMenu::Install() {
             const auto& chosen = m_title.versions[m_install_version];
 
             const auto& base = m_title.versions.front();
+            // A previous HOME-only launcher on the console does not imply
+            // that its microSD files are installed. Allow a v0 data repair.
+            const bool repair = game_id == oot::TitleId && chosen.base && chosen.version == 0
+                && m_installed.version == 0 && m_base_selected;
             const auto selections = sphaira::ownfoil::plan::Build(game_id, PlannedVersion(chosen), PlannedVersion(base),
-                {m_installed.installed, static_cast<uint64_t>(m_installed.version)}, App::GetApp()->m_allow_downgrade.Get());
+                {m_installed.installed && !repair, static_cast<uint64_t>(m_installed.version)}, App::GetApp()->m_allow_downgrade.Get());
             for (const auto& selection : selections) {
                 const auto& version = selection.file == sphaira::ownfoil::plan::File::Base ? base : chosen;
                 if (version.base && !m_base_selected) continue;
@@ -1565,6 +1570,12 @@ void TitleMenu::Install() {
 
             yati::ConfigOverride config_override{};
             config_override.title_ids = target.ids;
+
+            if (std::find(target.ids.begin(), target.ids.end(), oot::TitleId) != target.ids.end()) {
+                R_UNLESS(target.download.extension == "nsp", Result_NspInvalidHeader);
+                R_TRY(oot::Install(pbox, source, target.download.size, config_override));
+                continue;
+            }
 
             // yati picks the container by the path's extension.
             const auto path = "download." + target.download.extension;
@@ -1632,6 +1643,10 @@ auto TitleMenu::HasSomethingToInstall() const -> bool {
     if (!m_installed.installed) {
         return true;
     }
+
+    const auto& chosen = m_title.versions[m_install_version];
+    if (m_base_selected && chosen.base && chosen.version == 0 && m_installed.version == 0
+        && ParseId(m_page.game_id) == oot::TitleId) return true;
 
     // the installed version is offered - it is what installs add-ons alone -
     // but puts nothing new on the console by itself.

@@ -55,6 +55,7 @@ static void TestSwitch2Catalog() {
       {"url":"/Mario Tennis Fever - Nintendo Switch 2 [01004065F04FC000][v0].nsp"},
       {"url":"/Donkey Kong Bananza [Nintendo Switch 2][01001CD475D56000][v0].nsp"},
       {"url":"/Pok%C3%A9mon Pokopia - Nintendo Switch 2 [0100289584648000][v0].nsp"},
+      {"url":"/The Legend of Zelda - Ocarina of Time (Requiere Shop 0.1.33) [Nintendo Switch 2][01003B3F305EA000][v0].nsp"},
       {"url":"/Nintendo Switch/Mario Kart Test [01000000000A0000][v0].nsp"}
     ]})";
     std::string error;
@@ -66,11 +67,24 @@ static void TestSwitch2Catalog() {
     query.consolidated = true;
     query.platform = "Nintendo Switch 2";
     const auto all_switch2 = catalog.Select(files, query);
-    assert(all_switch2.size() == 4 && files[all_switch2.front()].id == "01001CD475D56000");
+    assert(all_switch2.size() == 5 && files[all_switch2.front()].id == "01001CD475D56000");
     assert(index::Switch2TitleName("01001cd475d56000") == "Donkey Kong Bananza");
     assert(index::Switch2TitleName("01001CD475D56800").empty());
     assert(index::Switch2TitleName("01001CD475D56001").empty());
+    assert(index::Switch2TitleName("01003b3f305ea000") == "The Legend of Zelda - Ocarina of Time");
+    assert(index::Switch2TitleName("01003B3F305EA800").empty());
+    assert(index::Switch2TitleName("01003B3F305EA001").empty());
     query.category = api::Category::Search;
+    query.search = "ocarina of time";
+    const auto zelda = catalog.Select(files, query);
+    assert(zelda.size() == 1);
+    const auto& oot = files[zelda.front()];
+    assert(oot.id == "01003B3F305EA000" && oot.kind == index::Kind::Base);
+    assert(oot.extension == "nsp" && oot.version_known && oot.version == 0);
+    assert(oot.name.find("(Requiere Shop 0.1.33)") != std::string::npos);
+    query.platform = "Nintendo Switch";
+    assert(catalog.Select(files, query).empty());
+    query.platform = "Nintendo Switch 2";
     query.search = "bananza";
     const auto bananza = catalog.Select(files, query);
     assert(bananza.size() == 1 && files[bananza.front()].id == "01001CD475D56000");
@@ -94,6 +108,12 @@ static void TestSwitch2Catalog() {
     native_platform = "Nintendo Switch";
     assert(index::ApplyKnownSwitch2Title("01001cd475d56000", native_name, native_platform));
     assert(native_name == "Donkey Kong Bananza" && native_platform == "Nintendo Switch 2");
+    native_name = "01003B3F305EA000 not found in TitleDB";
+    native_platform = "Nintendo Switch";
+    assert(!index::ApplyKnownSwitch2Title("01003B3F305EB000", native_name, native_platform));
+    assert(native_platform == "Nintendo Switch" && native_name == "01003B3F305EA000 not found in TitleDB");
+    assert(index::ApplyKnownSwitch2Title("01003B3F305EA000", native_name, native_platform));
+    assert(native_name == "The Legend of Zelda - Ocarina of Time" && native_platform == "Nintendo Switch 2");
     assert(index::PlatformFromPath("/Switch2/Example.nsp") == "Nintendo Switch 2");
 }
 

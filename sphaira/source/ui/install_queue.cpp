@@ -59,8 +59,14 @@ auto DescribeTransfer(const InstallQueue::Job& job, ProgressBox& box) -> shop::T
     const auto total = result.file_progress ? progress.file_total : progress.total;
     if (total > 0) {
         const auto bytes = std::clamp(result.file_progress ? progress.file_bytes : progress.bytes, s64{0}, total);
-        result.amount = utils::formatSizeStorage(bytes) + " de " + utils::formatSizeStorage(total);
         result.fraction = static_cast<float>(static_cast<double>(bytes) / total);
+        if (progress.unit == TransferUnit::MiB && result.file_progress) {
+            result.amount = FormatMiBProgress(bytes, total);
+            // The panel rounds percentages. Reserve 100% for the completed write.
+            if (bytes < total) result.fraction = std::min(result.fraction, .99f);
+        } else {
+            result.amount = utils::formatSizeStorage(bytes) + " de " + utils::formatSizeStorage(total);
+        }
         const auto rate = result.file_progress ? progress.file_bytes_per_second : progress.bytes_per_second;
         result.remaining = TimeRemaining(total - bytes, rate);
     }
@@ -367,8 +373,9 @@ void InstallQueue::Draw(NVGcontext* vg, Theme* theme) {
         return;
     }
 
-    s64 offset{}, size{};
-    m_box->GetProgress(offset, size);
+    const auto progress = m_box->GetTransferProgress();
+    const auto offset = progress.file_bytes;
+    const auto size = progress.file_total;
     const auto percentage = size ? static_cast<u32>((double)offset / (double)size * 100.0) : 0;
 
     const auto total = std::count_if(m_jobs.begin(), m_jobs.end(), [](const auto& e) {
@@ -386,10 +393,18 @@ void InstallQueue::Draw(NVGcontext* vg, Theme* theme) {
 
     char text[64];
     std::snprintf(text, sizeof(text), "%u%% · %zu", percentage, static_cast<size_t>(total));
-    const auto right = std::string{text};
+    auto right = std::string{text};
 
     nvgSave(vg);
-    nvgIntersectScissor(vg, pill.x + 20.f, pill.y, pill.w - 110.f, pill.h);
+    float title_width = pill.w - 110.f;
+    if (progress.unit == TransferUnit::MiB && size > 0) {
+        right = FormatMiBProgress(offset, size) + " · " + right;
+        float bounds[4];
+        nvgFontSize(vg, 18.f);
+        gfx::textBounds(vg, 0, 0, bounds, right.c_str());
+        title_width = std::max(0.f, pill.w - 52.f - (bounds[2] - bounds[0]));
+    }
+    nvgIntersectScissor(vg, pill.x + 20.f, pill.y, title_width, pill.h);
     gfx::drawTextArgs(vg, pill.x + 20.f, pill.y + 18.f, 18.f, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE, theme->GetColour(ThemeEntryID_TEXT), "%s", job->name.c_str());
     nvgRestore(vg);
     gfx::drawTextArgs(vg, pill.x + pill.w - 20.f, pill.y + 18.f, 18.f, NVG_ALIGN_RIGHT | NVG_ALIGN_MIDDLE, theme->GetColour(ThemeEntryID_TEXT_INFO), "%s", right.c_str());

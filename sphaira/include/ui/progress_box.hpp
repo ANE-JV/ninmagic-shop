@@ -18,6 +18,10 @@ enum class ProgressBoxOption : u8 {
     ScreenToggle,
 };
 
+enum class TransferUnit : u8 { Automatic, MiB };
+
+auto FormatMiBProgress(s64 bytes, s64 total) -> std::string;
+
 enum class TransferPhase : u8 {
     Preparing,
     Downloading,
@@ -31,6 +35,7 @@ struct TransferProgress {
     // re-request ranges, so its file size is not a download total.
     s64 bytes{}, total{}, bytes_per_second{};
     s64 file_bytes{}, file_total{}, file_bytes_per_second{};
+    TransferUnit unit{TransferUnit::Automatic};
 };
 
 struct ProgressBox final : Widget {
@@ -49,7 +54,7 @@ struct ProgressBox final : Widget {
 
     auto SetActionName(const std::string& action) -> ProgressBox&;
     auto SetTitle(const std::string& title) -> ProgressBox&;
-    auto NewTransfer(const std::string& transfer) -> ProgressBox&;
+    auto NewTransfer(const std::string& transfer, TransferUnit unit = TransferUnit::Automatic) -> ProgressBox&;
     // zeros the saved offset.
     auto ResetTranfser() -> ProgressBox&;
     auto UpdateTransfer(s64 offset, s64 size) -> ProgressBox&;
@@ -128,6 +133,7 @@ private:
     std::string m_action{};
     std::string m_title{};
     std::string m_transfer{};
+    TransferUnit m_transfer_unit{TransferUnit::Automatic};
     s64 m_size{};
     s64 m_offset{};
     s64 m_last_offset{};

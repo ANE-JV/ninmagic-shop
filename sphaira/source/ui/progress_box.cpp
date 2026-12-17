@@ -10,6 +10,7 @@
 #include "utils/utils.hpp"
 #include "utils/thread.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <cmath>
 
@@ -25,6 +26,15 @@ void threadFunc(void* arg) {
 }
 
 } // namespace
+
+auto FormatMiBProgress(s64 bytes, s64 total) -> std::string {
+    if (total <= 0) return {};
+    constexpr s64 unit = 1024 * 1024;
+    const auto goal = total / unit + (total % unit != 0);
+    // Count only completed MiB until the last partial block has been written.
+    const auto current = bytes >= total ? goal : std::max<s64>(0, bytes) / unit;
+    return std::to_string(current) + " / " + std::to_string(goal) + " MiB";
+}
 
 ProgressBox::ProgressBox(int image, const std::string& action, const std::string& title, const ProgressBoxCallback& callback, const ProgressBoxDoneCallback& done, ProgressBoxOption option)
 : m_done{done}
@@ -135,7 +145,7 @@ auto ProgressBox::GetTransferProgress() -> TransferProgress {
     if (downloading) phase = installing ? TransferPhase::DownloadingAndInstalling : TransferPhase::Downloading;
     else if (installing) phase = TransferPhase::Installing;
     const auto file_speed = m_file_activity.GetMs() < IdleTransferMs ? m_speed : 0;
-    return {phase, m_download_bytes, 0, receiving ? m_download_speed : 0, m_offset, m_size, file_speed};
+    return {phase, m_download_bytes, 0, receiving ? m_download_speed : 0, m_offset, m_size, file_speed, m_transfer_unit};
 }
 
 void ProgressBox::BeginStreamingDownload() {
@@ -146,6 +156,7 @@ void ProgressBox::BeginStreamingDownload() {
     m_download_sample.Update();
     m_download_activity.Update();
     m_transfer.clear();
+    m_transfer_unit = TransferUnit::Automatic;
     m_size = m_offset = m_last_offset = m_speed = 0;
     m_timestamp.Update();
     m_file_activity.Update();
@@ -197,7 +208,8 @@ auto ProgressBox::Draw(NVGcontext* vg, Theme* theme) -> void {
 
     const auto action = m_action;
     const auto title = m_title;
-    const auto transfer = m_transfer;
+    auto transfer = m_transfer;
+    const bool show_mib = m_transfer_unit == TransferUnit::MiB && m_size > 0;
     const auto size = m_size;
     const auto offset = m_offset;
     const auto speed = m_file_activity.GetMs() < IdleTransferMs ? m_speed : 0;
@@ -236,7 +248,7 @@ auto ProgressBox::Draw(NVGcontext* vg, Theme* theme) -> void {
     }
 
     // shapes.
-    if (offset && size) {
+    if ((offset && size) || show_mib) {
         const auto font_size = 18.F;
         const auto pad = 15.F;
         const float rounding = 5;
@@ -282,6 +294,7 @@ auto ProgressBox::Draw(NVGcontext* vg, Theme* theme) -> void {
     };
 
     draw_text(m_scroll_title, title, m_pos.y + 100, 22, 160, ThemeEntryID_TEXT);
+    if (show_mib) transfer += "   " + FormatMiBProgress(offset, size);
     if (!transfer.empty()) {
         draw_text(m_scroll_transfer, transfer, m_pos.y + 160, 18, 30, ThemeEntryID_TEXT_INFO);
     }
@@ -342,9 +355,10 @@ auto ProgressBox::SetTitle(const std::string& title)  -> ProgressBox& {
     return *this;
 }
 
-auto ProgressBox::NewTransfer(const std::string& transfer)  -> ProgressBox& {
+auto ProgressBox::NewTransfer(const std::string& transfer, TransferUnit unit) -> ProgressBox& {
     SCOPED_MUTEX(&m_mutex);
     m_transfer = transfer;
+    m_transfer_unit = unit;
     m_size = 0;
     m_offset = 0;
     m_last_offset = 0;
